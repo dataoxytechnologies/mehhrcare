@@ -309,6 +309,7 @@ if (!function_exists('pf_ct_age_label')) {
                     <th><?php echo $this->lang->line('programme_status') ?: 'Programme Status'; ?></th>
                     <th><?php echo $this->lang->line('programme_name') ?: 'Programme'; ?></th>
                     <th class="text-center"><?php echo $this->lang->line('approval_status') ?: 'Approval'; ?></th>
+                    <th class="text-center"><?php echo $this->lang->line('medicine_approval') ?: 'Medicine Approval'; ?></th>
                     <th><?php echo $this->lang->line('billing_reference') ?: 'Billing Ref'; ?></th>
                     <th class="text-center"><?php echo $this->lang->line('status') ?: 'Status'; ?></th>
                     <th class="text-end text-nowrap" style="min-width:181px !important;"><?php echo $this->lang->line('action'); ?></th>
@@ -489,6 +490,19 @@ if (!function_exists('pf_ct_age_label')) {
                                         <span class="badge bg-secondary-subtle text-secondary-emphasis"><?php echo $this->lang->line('unapproved') ?: 'Unapproved'; ?></span>
                                     <?php } ?>
                                 </td>
+                                <td class="align-middle text-center">
+                                    <?php
+                                    $pf_med_approval = !empty($v->medicine_approval_status) ? $v->medicine_approval_status : 'pending';
+                                    $pf_med_badge_map = array(
+                                        'pending'  => 'bg-warning-subtle text-warning-emphasis',
+                                        'approved' => 'bg-success-subtle text-success-emphasis',
+                                        'rejected' => 'bg-danger-subtle text-danger-emphasis',
+                                    );
+                                    $pf_med_badge = isset($pf_med_badge_map[$pf_med_approval]) ? $pf_med_badge_map[$pf_med_approval] : $pf_med_badge_map['pending'];
+                                    $pf_med_label = $this->lang->line('medicine_approval_' . $pf_med_approval) ?: ucfirst($pf_med_approval);
+                                    ?>
+                                    <span class="badge <?php echo $pf_med_badge; ?>"><?php echo $pf_med_label; ?></span>
+                                </td>
                                     <?php
                                     // Ownership gate: only the role owning this visit's current
                                     // level may forward it or change its status (superadmin bypasses).
@@ -629,6 +643,16 @@ if (!function_exists('pf_ct_age_label')) {
                                        title="<?php echo $this->lang->line('approve'); ?>">
                                         <i class="fa fa-check"></i> &nbsp;<?php echo $this->lang->line('approve'); ?>
                                     </a>
+                                    <?php } ?>
+                                    <?php if ($pf_can_medicine_approval && $pf_owned && !empty($v->level_can_medicine_approval)) { ?>
+                                    <button type="button" class="btn btn-sm btn-outline-primary w-100 mb-1 pf-medicine-approval-btn"
+                                       data-visit="<?php echo (int) $v->id; ?>"
+                                       data-patient="<?php echo htmlspecialchars((string) $v->patient_name, ENT_QUOTES); ?>"
+                                       data-current-status="<?php echo htmlspecialchars((string) ($v->medicine_approval_status ?: 'pending')); ?>"
+                                       data-bs-toggle="tooltip"
+                                       title="<?php echo $this->lang->line('medicine_approval'); ?>">
+                                        <i class="fa fa-prescription-bottle"></i> &nbsp;<?php echo $this->lang->line('medicine_approval'); ?>
+                                    </button>
                                     <?php } ?>
                                     <?php if (($v->level_code == 'L5') && $pf_owned) { ?>
                                     <!-- <a href="javascript:void(0)" class="btn btn-sm btn-primary w-100 mb-1"
@@ -2743,6 +2767,41 @@ foreach ($pf_ct_slots as $pf_key => $pf_slot) {
     </div>
 </div>
 
+<!-- ===== Patientflow: Medicine Approval Modal ===== -->
+<div class="modal fade" id="pfMedicineApprovalModal" tabindex="-1" role="dialog" aria-labelledby="pfMedicineApprovalModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-sm" role="document">
+        <div class="modal-content">
+            <div class="modal-header bg-primary text-white">
+                <h5 class="modal-title" id="pfMedicineApprovalModalLabel" style="padding-top: 12px; padding-bottom: 0px;">
+                    <i class="fa fa-prescription-bottle"></i> <?php echo $this->lang->line('medicine_approval'); ?>
+                </h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="pf_ma_visit_id" value="">
+                <p class="mb-1 text-muted small" id="pf_ma_patient"></p>
+                <p class="mb-2"><strong id="pf_ma_status_label"></strong></p>
+                <div class="form-group" id="pf_ma_remarks_wrap">
+                    <label class="form-label form-label-sm"><?php echo $this->lang->line('medicine_approval_reason') ?: 'Remarks'; ?> <small class="req"> *</small></label>
+                    <textarea class="form-control" id="pf_ma_remarks" rows="2" placeholder="Enter reason..."></textarea>
+                </div>
+                <p class="text-danger small mb-0 mt-2 d-none" id="pf_ma_notice"></p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">
+                    <?php echo $this->lang->line('cancel') ?: 'Cancel'; ?>
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-danger" id="pf_ma_reject_btn" data-action="reject">
+                    <i class="fa fa-times"></i> <?php echo $this->lang->line('medicine_approval_rejected') ?: 'Reject'; ?>
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-success" id="pf_ma_approve_btn" data-action="approve">
+                    <i class="fa fa-check"></i> <?php echo $this->lang->line('medicine_approval_approved') ?: 'Approve'; ?>
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
 <script>
 // Labels for the case-taking modal title (add vs. edit mode).
 var pfCtLbl = {
@@ -3898,6 +3957,49 @@ $(document).on('click', '.pf-med-btn', function () {
         storedReason: $(this).data('reason') || '',
         storedReasonFxE: $(this).data('reason-fx-e') || ''
     });
+});
+
+// Open Medicine Approval modal from action column button
+$(document).on('click', '.pf-medicine-approval-btn', function () {
+    var visitId = $(this).data('visit');
+    var patient = $(this).data('patient');
+    var currentStatus = $(this).data('current-status') || 'pending';
+    $('#pf_ma_visit_id').val(visitId);
+    $('#pf_ma_patient').text(patient || '—');
+    $('#pf_ma_status_label').text(currentStatus.charAt(0).toUpperCase() + currentStatus.slice(1));
+    $('#pf_ma_remarks').val('');
+    $('#pf_ma_notice').addClass('d-none').text('');
+    var modalEl = document.getElementById('pfMedicineApprovalModal');
+    if (modalEl) { bootstrap.Modal.getOrCreateInstance(modalEl, { backdrop: 'static', keyboard: false }).show(); }
+});
+
+// Submit medicine approval (approve or reject) from modal
+$(document).on('click', '#pf_ma_approve_btn, #pf_ma_reject_btn', function () {
+    var $btn = $(this);
+    var action = $btn.data('action'); // 'approve' or 'reject'
+    var visitId = $('#pf_ma_visit_id').val();
+    var remarks = $('#pf_ma_remarks').val().trim();
+    if (!visitId) {
+        errorMsg('No visit selected.');
+        return;
+    }
+    if (!action) {
+        errorMsg('Invalid action.');
+        return;
+    }
+    $btn.prop('disabled', true).html('<i class="fa fa-circle-o-notch fa-spin"></i>');
+    $.post('<?php echo site_url('admin/patientflow/medicine_approval'); ?>/' + visitId + '/' + action, { remarks: remarks }, function (response) {
+        $btn.prop('disabled', false);
+        if (response.status) {
+            successMsg(response.message || 'Medicine approval updated.');
+            var modalEl = document.getElementById('pfMedicineApprovalModal');
+            if (modalEl) { bootstrap.Modal.getInstance(modalEl).hide(); }
+            setTimeout(function () { window.location.reload(); }, 600);
+        } else {
+            errorMsg(response.message || 'Failed to update medicine approval.');
+            $('#pf_ma_notice').removeClass('d-none').text(response.message || 'Failed to update medicine approval.');
+        }
+    }, 'json');
 });
 
 // Resolve medicines button

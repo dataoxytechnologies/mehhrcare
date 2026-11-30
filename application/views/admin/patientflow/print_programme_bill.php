@@ -181,7 +181,7 @@
             <div class="card">
                 <div><span class="label">Visit No</span><span class="value"><?php echo htmlspecialchars((string) ($visit->visit_no ?? 'N/A')); ?></span></div>
                 <div><span class="label">Invoice Date</span><span class="value"><?php echo !empty($invoice->invoice_date) ? htmlspecialchars(date('d M Y', strtotime($invoice->invoice_date))) : 'N/A'; ?></span></div>
-                <div><span class="label">Billing Status</span><span class="value"><?php echo htmlspecialchars((string) ($invoice->status ?? 'PAID')); ?></span></div>
+                <div><span class="label">Billing Status</span><span class="value"><?php echo htmlspecialchars((string) ($invoice->status ?? 'pending')); ?></span></div>
             </div>
         </div>
 

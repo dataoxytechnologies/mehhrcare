@@ -229,20 +229,20 @@ $bloodgroup = $this->config->item('bloodgroup');
                                                     <b><span id="vcustom_name"></span></b>
                                                     <span id="vcustom_value"></span>
                                                 </li>    
-                                            </ul>                               
-                                        </div><!-- ./col-md-9 -->
+                                             </ul>                               
+                                         </div><!-- ./col-md-9 -->
                                         <div class="col-md-3 col-sm-3 col-3"> 
                                             <div class="float-end">  
                                                 <?php $file = "uploads/patient_images/no_image.png"; ?>        
                                                 <img class="profile-user-img img-fluid" src="<?php echo $this->media_storage->getImageURL($file) ?>" id="image" alt="User profile picture">
-                                            </div>           
-                                        </div><!-- ./col-md-3 --> 
-                                    </div>
-                                </div><!--./col-md-8--> 
-                            </div><!--./row-->  
-                        </form>                       
-                    </div><!--./col-md-12-->       
-                </div><!--./row--> 
+                                                </div>           
+                                         </div><!-- ./col-md-3 --> 
+                                     </div>
+                                 </div><!--./col-md-8--> 
+                             </div><!--./row-->  
+                         </form>                       
+                     </div><!--./col-md-12-->       
+                 </div><!--./row--> 
             </div>
         </div>
     </div>    

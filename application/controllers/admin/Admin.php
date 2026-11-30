@@ -411,6 +411,7 @@ class Admin extends Admin_Controller
                 }
 
                    $action .= "<a href='javascript:void(0)' onclick='getpatientData(" . $value->id . ")' class='btn btn-sm btn-light' data-bs-toggle='tooltip' title='" . $this->lang->line('show') . "'><i class='fa fa-reorder'></i></a>";
+               $action .= "<a href='javascript:void(0)' onclick='openPatientFlowModal(" . $value->id . ")' class='btn btn-sm btn-light' data-bs-toggle='tooltip' title='Patient Flow'><i class='fa fa-hospital'></i></a>";
                 $action .= "</div>";			
 				
                 $checkbox     = "<input  class='chk2 enable_delete' type='checkbox' name='patient[]' value='" . $value->id . "'>";

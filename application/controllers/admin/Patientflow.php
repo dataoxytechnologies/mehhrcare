@@ -254,6 +254,9 @@ class Patientflow extends Admin_Controller
         $data['pf_can_programme_status'] = $this->pf_has_level_flag($ctx, 'can_change_programme_status');
         $data['programme_statuses'] = $this->patientflow_model->programme_statuses();
 
+        // Medicine approval permission from the can_medicine_approval level flag.
+        $data['pf_can_medicine_approval'] = $this->pf_has_level_flag($ctx, 'can_medicine_approval');
+
         // Billing permissions from level flags.
         $data['pf_can_generate_billing'] = $this->pf_has_level_flag($ctx, 'can_generate_billing_ref');
         $data['pf_can_print_billing']    = $this->pf_has_level_flag($ctx, 'can_print_billing');
@@ -574,6 +577,77 @@ class Patientflow extends Admin_Controller
             }
         }
         redirect('admin/patientflow');
+    }
+
+    /**
+     * Approve or reject medicines for a visit.
+     * Only the 2nd senior doctor (level owning can_medicine_approval) may do this.
+     *
+     * @param int $visit_id
+     * @param string $action 'approve' or 'reject'
+     */
+    public function medicine_approval($visit_id = 0, $action = 'approve')
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_view')) {
+            echo json_encode(array('status' => false, 'message' => 'Access denied.'));
+            return;
+        }
+
+        $visit_id = intval($visit_id);
+        $action   = in_array($action, array('approve', 'reject'), true) ? $action : 'approve';
+
+        if (!$visit_id) {
+            echo json_encode(array('status' => false, 'message' => 'Invalid visit ID.'));
+            return;
+        }
+
+        $ctx = $this->pf_context();
+
+        // Ownership gate: superadmin OR any of the staff's levels has can_medicine_approval
+        $may_approve = $ctx['is_superadmin'] || $this->pf_has_level_flag($ctx, 'can_medicine_approval');
+
+        if (!$may_approve) {
+            echo json_encode(array('status' => false, 'message' => 'Access denied.'));
+            return;
+        }
+
+        // Ensure the visit is parked at one of the staff's levels (unless superadmin)
+        $visit = $this->patientflow_model->get_visit($visit_id);
+        if (!$visit) {
+            echo json_encode(array('status' => false, 'message' => 'Visit not found.'));
+            return;
+        }
+
+        if (!$ctx['is_superadmin']) {
+            $owned = false;
+            foreach ($ctx['my_levels'] as $ml) {
+                if ((int) $ml->id === (int) $visit->current_level_id) {
+                    $owned = true;
+                    break;
+                }
+            }
+            if (!$owned) {
+                echo json_encode(array('status' => false, 'message' => 'You do not own this visit\'s current level.'));
+                return;
+            }
+        }
+
+        $role_id = null;
+        $role_json = $this->customlib->getStaffRole();
+        if ($role_json) {
+            $role_data = json_decode($role_json, true);
+            $role_id = isset($role_data['id']) ? $role_data['id'] : null;
+        }
+
+        $result = $this->patientflow_model->approve_medicines(
+            $visit_id,
+            $action,
+            $this->customlib->getStaffID(),
+            $role_id,
+            $this->input->post('remarks', true)
+        );
+
+        echo json_encode($result);
     }
 
     /**
@@ -1593,11 +1667,49 @@ class Patientflow extends Admin_Controller
             $this->patientflow_model->sync_visit_amount_from_opd($visit_id);
 
             $pf_before = $this->patientflow_model->get_visit($visit_id);
-            $result = $this->patientflow_model->advance_visit(
-                $visit_id,
-                $this->customlib->getStaffID(),
-                $role_id
-            );
+
+            // If the visit is already enrolled in a programme AND the stage is
+            // beyond Q1S1 (e.g. Q1S2, Q2S1, ...), skip any level that has the
+            // can_change_programme_status flag so the patient flow does not stop
+            // at a programme-status check level.
+            $skip_programme_levels = false;
+            if (!empty($pf_before->programme_status)
+                && strtolower((string) $pf_before->programme_status) === 'enroll'
+                && !empty($pf_before->stage_code)) {
+                $stage_code = strtoupper(trim((string) $pf_before->stage_code));
+                if (preg_match('/^Q(\d+)S(\d+)$/', $stage_code, $m)) {
+                    $quarter = (int) $m[1];
+                    $stage = (int) $m[2];
+                    if ($quarter > 1 || ($quarter === 1 && $stage > 1)) {
+                        $skip_programme_levels = true;
+                    }
+                }
+            }
+
+            if ($skip_programme_levels) {
+                // Keep advancing past levels that have can_change_programme_status = 1.
+                do {
+                    $result = $this->patientflow_model->advance_visit(
+                        $visit_id,
+                        $this->customlib->getStaffID(),
+                        $role_id
+                    );
+                    if (!$result['status'] || empty($result['next_level_id'])) {
+                        break;
+                    }
+                    $next_level = $this->patientflow_model->get((int) $result['next_level_id']);
+                    if ($next_level && (int) $next_level->can_change_programme_status === 1) {
+                        continue;
+                    }
+                    break;
+                } while (true);
+            } else {
+                $result = $this->patientflow_model->advance_visit(
+                    $visit_id,
+                    $this->customlib->getStaffID(),
+                    $role_id
+                );
+            }
             if ($result['status']) {
                 $this->session->set_flashdata('success_msg', $this->lang->line('visit_forwarded'));
 
@@ -3267,6 +3379,7 @@ class Patientflow extends Admin_Controller
         $can_generate_pharmacy_bill = $this->input->post('can_generate_pharmacy_bill');
         $show_patient_history = $this->input->post('show_patient_history');
         $can_collect_charge = $this->input->post('can_collect_charge');
+        $can_medicine_approval = $this->input->post('can_medicine_approval');
 
         $this->form_validation->set_rules('title', $this->lang->line('title'), 'trim|required|max_length[120]');
         $this->form_validation->set_rules('code', $this->lang->line('code'), 'trim|required|max_length[20]');
@@ -3318,6 +3431,7 @@ class Patientflow extends Admin_Controller
             'can_generate_pharmacy_bill' => $can_generate_pharmacy_bill ? 1 : 0,
             'show_patient_history' => $show_patient_history ? 1 : 0,
             'can_collect_charge'   => $can_collect_charge ? 1 : 0,
+            'can_medicine_approval' => $can_medicine_approval ? 1 : 0,
             'is_active'            => 1,
         );
 
@@ -3379,12 +3493,30 @@ class Patientflow extends Admin_Controller
             access_denied();
         }
 
-        // Get visit with all details using the new method
         $visit = $this->patientflow_model->get_visit_full_details($id);
-        
+
         if (!$visit) {
             set_alert('danger', $this->lang->line('record_not_found'));
             redirect('admin/patientflow');
+        }
+
+        $data = $this->_patientflowViewData($id);
+        $data['title'] = 'Patient Flow Details';
+
+        $this->load->view('layout/header', $data);
+        $this->load->view('admin/patientflow/view', $data);
+        $this->load->view('layout/footer');
+    }
+
+    /**
+     * Build the patient flow view data array for a visit id
+     * @return array|null
+     */
+    private function _patientflowViewData($visitId)
+    {
+        $visit = $this->patientflow_model->get_visit_full_details($visitId);
+        if (!$visit) {
+            return null;
         }
 
         // Get patient's visit history
@@ -3399,20 +3531,19 @@ class Patientflow extends Admin_Controller
             $this->db->join('staff s', 's.id = vd.cons_doctor', 'left');
             $this->db->where('od.id', (int) $visit->opd_id);
             $opd_details = $this->db->get()->row();
-            
+
             if ($opd_details) {
                 // OPD charges — the amount saved on patient_charges (post
                 // discount/tax) for this single linked OPD.
-
-                $opd_details->charges          = $this->charge_model->getopdCharges($visit->opd_id);
-                $opd_details->net_amount       = $this->patientflow_model->get_opd_net_amount($visit->opd_id);
-                $opd_details->currency_symbol  = $this->customlib->getHospitalCurrencyFormat();
+                $opd_details->charges = $this->charge_model->getopdCharges($visit->opd_id);
+                $opd_details->net_amount = $this->patientflow_model->get_opd_net_amount($visit->opd_id);
+                $opd_details->currency_symbol = $this->customlib->getHospitalCurrencyFormat();
             }
         }
 
         // Get flow logs
-        $logs = $this->patientflow_model->get_logs_by_visit_ids(array($id));
-        $visit_logs = isset($logs[$id]) ? $logs[$id] : array();
+        $logs = $this->patientflow_model->get_logs_by_visit_ids(array($visitId));
+        $visit_logs = isset($logs[$visitId]) ? $logs[$visitId] : array();
 
         // Get billing statuses
         $billing_statuses = $this->patientflow_model->billing_statuses();
@@ -3423,24 +3554,78 @@ class Patientflow extends Admin_Controller
         // Level-flag permissions for the detail view.
         $view_ctx = $this->pf_context();
 
-        $data = array(
-            'title' => 'Patient Flow Details',
+        return array(
             'visit' => $visit,
             'history' => $patient_history,
             'opd_details' => $opd_details,
             'logs' => $visit_logs,
             'levels' => $levels,
             'billing_statuses' => $billing_statuses,
-            'can_forward' => $this->patientflow_model->can_forward($id, $this->session->userdata('role_ids')),
-            'can_backward' => $this->patientflow_model->can_backward($id, $this->session->userdata('role_ids')),
-            'can_approve' => $this->patientflow_model->can_approve_visit($id, $this->session->userdata('role_ids')),
+            'can_forward' => $this->patientflow_model->can_forward($visitId, $this->session->userdata('role_ids')),
+            'can_backward' => $this->patientflow_model->can_backward($visitId, $this->session->userdata('role_ids')),
+            'can_approve' => $this->patientflow_model->can_approve_visit($visitId, $this->session->userdata('role_ids')),
             'can_manage_billing' => $this->pf_has_level_flag($view_ctx, 'can_generate_billing_ref'),
             'can_print_billing' => $this->pf_has_level_flag($view_ctx, 'can_print_billing'),
         );
+    }
 
-        $this->load->view('layout/header', $data);
-        $this->load->view('admin/patientflow/view', $data);
-        $this->load->view('layout/footer');
+    /**
+     * AJAX: render patient flow view page content (without header/footer) for a modal
+     * @param int $id - patient_flow_visits.id
+     */
+    public function viewmodal($id)
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_view')) {
+            echo $this->lang->line('access_denied');
+            return;
+        }
+
+        $data = $this->_patientflowViewData($id);
+        if ($data === null) {
+            echo '<div class="text-danger text-center p-4">' . $this->lang->line('record_not_found') . '</div>';
+            return;
+        }
+        $data['title'] = 'Patient Flow Details';
+
+        echo $this->load->view('admin/patientflow/view', $data, TRUE);
+    }
+
+    /**
+     * AJAX: open patient flow modal content for a given patient id.
+     * Finds the patient's patient flow visit (by patient_flow_visits.patient_id)
+     * and returns the view page content.
+     */
+    public function patientflowbypatient($patient_id = 0)
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_view')) {
+            echo '<div class="text-danger text-center p-4">' . $this->lang->line('access_denied') . '</div>';
+            return;
+        }
+
+        $patient_id = (int) $patient_id;
+        if (!$patient_id) {
+            echo '<div class="text-danger text-center p-4">Invalid patient id</div>';
+            return;
+        }
+
+        $visit = $this->patientflow_model->find_active_visit_by_patient($patient_id);
+        if (empty($visit)) {
+            $visits = $this->patientflow_model->get_patient_visits($patient_id);
+            $visit = !empty($visits) ? $visits[0] : null;
+        }
+        if (empty($visit)) {
+            echo '<div class="text-danger text-center p-4">' . $this->lang->line('record_not_found') . '</div>';
+            return;
+        }
+
+        $data = $this->_patientflowViewData($visit->id);
+        if ($data === null) {
+            echo '<div class="text-danger text-center p-4">' . $this->lang->line('record_not_found') . '</div>';
+            return;
+        }
+        $data['title'] = 'Patient Flow Details';
+
+        echo $this->load->view('admin/patientflow/view', $data, TRUE);
     }
 
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////

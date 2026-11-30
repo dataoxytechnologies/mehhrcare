@@ -185,6 +185,10 @@ class Patientflow_model extends CI_Model
             if (!$this->db->field_exists('can_collect_charge', 'patient_flow_levels')) {
                 $this->db->query("ALTER TABLE `patient_flow_levels` ADD COLUMN `can_collect_charge` TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'staff owning this level may collect patient charge' AFTER `show_patient_history`");
             }
+            // 13) Medicine approval permission
+            if (!$this->db->field_exists('can_medicine_approval', 'patient_flow_levels')) {
+                $this->db->query("ALTER TABLE `patient_flow_levels` ADD COLUMN `can_medicine_approval` TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'staff owning this level may approve/reject medicines prescribed by another senior' AFTER `can_collect_charge`");
+            }
         }
         // 6) Level permission: staff whose role owns a level with this flag
         //    may generate an invoice number for a visit.
@@ -202,6 +206,10 @@ class Patientflow_model extends CI_Model
             }
             if (!$this->db->field_exists('invoice_no_at', 'patient_flow_visits')) {
                 $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `invoice_no_at` DATETIME NULL DEFAULT NULL AFTER `invoice_no`");
+            }
+            // Medicine approval status on the visit (set by 2nd senior doctor).
+            if (!$this->db->field_exists('medicine_approval_status', 'patient_flow_visits')) {
+                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `medicine_approval_status` VARCHAR(20) NOT NULL DEFAULT 'pending' COMMENT 'pending | approved | rejected — medicine approval status' AFTER `invoice_no_at`");
             }
         }
 
@@ -1397,10 +1405,12 @@ class Patientflow_model extends CI_Model
                             l.can_prescribe_medicine AS level_can_prescribe_medicine, l.print_vial AS level_print_vial, l.generate_bill AS level_generate_bill,
                             l.show_patient_history AS level_show_patient_history,
                             l.can_collect_charge AS level_can_collect_charge,
+                            l.can_medicine_approval AS level_can_medicine_approval,
                             pl.code AS next_code, pl.title AS next_title, pl.id AS next_level_id,
                            pv.id AS prev_level_id, pv.code AS prev_code, pv.title AS prev_title,
-                           od.case_reference_id AS opd_case_reference, od.created_at AS opd_created_at,
-                           sc.name AS case_taking_by_name, sc.surname AS case_taking_by_surname, sc.employee_id AS case_taking_by_employee_id');
+                            od.case_reference_id AS opd_case_reference, od.created_at AS opd_created_at,
+                            sc.name AS case_taking_by_name, sc.surname AS case_taking_by_surname, sc.employee_id AS case_taking_by_employee_id,
+                            v.medicine_approval_status');
         $this->db->from('patient_flow_visits v');
         $this->db->join('patients p', 'p.id = v.patient_id', 'left');
         $this->db->join('patients pp', 'pp.id = v.partner_patient_id', 'left');
@@ -1663,6 +1673,75 @@ class Patientflow_model extends CI_Model
             return array('status' => false, 'message' => 'Database error.');
         }
         return array('status' => true, 'message' => 'Visit approved.');
+    }
+
+    /**
+     * Approve or reject all pending medicines for a visit.
+     * Used by the 2nd senior doctor (level with can_medicine_approval flag).
+     *
+     * @param int    $visit_id
+     * @param string $action     'approve' or 'reject'
+     * @param int    $staff_id
+     * @param int    $role_id
+     * @param string $remarks
+     * @return array ['status'=>bool, 'message'=>string]
+     */
+    public function approve_medicines($visit_id, $action, $staff_id, $role_id, $remarks = '')
+    {
+        $visit = $this->get_visit($visit_id);
+        if (!$visit) {
+            return array('status' => false, 'message' => 'Visit not found.');
+        }
+
+        $approved = ($action === 'approve') ? 'approved' : 'rejected';
+
+        $this->db->trans_start();
+        $this->db->trans_strict(false);
+
+        // Update all prescriptions for this visit (regardless of current status).
+        $this->db->where('visit_id', $visit_id);
+        $this->db->update('patient_flow_prescription', array(
+            'clinical_approval'    => $approved,
+            'clinical_approved_by' => $staff_id,
+            'clinical_approved_at' => date('Y-m-d H:i:s'),
+            'updated_by'           => $staff_id,
+            'updated_at'           => date('Y-m-d H:i:s'),
+        ));
+
+        $this->db->insert('patient_flow_visit_logs', array(
+            'visit_id'      => $visit_id,
+            'from_level_id' => $visit->current_level_id,
+            'to_level_id'   => $visit->current_level_id,
+            'action'        => 'medicine_' . $action,
+            'remarks'       => $remarks,
+            'acted_by'      => $staff_id,
+            'acted_role_id' => $role_id,
+        ));
+
+        // Also set the visit-level medicine approval status.
+        $this->db->where('id', $visit_id);
+        $this->db->update('patient_flow_visits', array(
+            'medicine_approval_status' => $approved,
+        ));
+
+        $this->db->trans_complete();
+
+        if ($this->db->trans_status() === false) {
+            $this->db->trans_rollback();
+            return array('status' => false, 'message' => 'Database error.');
+        }
+
+        // Move the visit level forward (approve) or backward (reject).
+        if ($action === 'approve') {
+            $move = $this->advance_visit($visit_id, $staff_id, $role_id, 'Medicines approved and forwarded.');
+        } else {
+            $move = $this->backward_visit($visit_id, $staff_id, $role_id, 'Medicines rejected and sent back.');
+        }
+        if (!$move['status']) {
+            return array('status' => false, 'message' => $move['message']);
+        }
+
+        return array('status' => true, 'message' => 'Medicines ' . $approved . '. Visit moved ' . $action . 'd.');
     }
 
     /**
