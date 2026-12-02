@@ -7258,6 +7258,180 @@ class Patientflow_model extends CI_Model
     }
 
     /**
+     * Upsert a saved STAGE fee item into patient_flow_programme_fee_stage_allocation
+     * so Fee_engine schedule generation (and the board charge) stays dynamic.
+     * Unique key uq_alloc is (group_id, coverage, stage_id, effective_from).
+     */
+    public function sync_fee_item_to_stage_allocation($feeItemData)
+    {
+        $required = array('patient_flow_fee_master', 'patient_flow_programme_fee_stage_allocation',
+            'patient_flow_programme_group', 'stage_master');
+        foreach ($required as $table) {
+            if (!$this->db->table_exists($table)) {
+                return array('status' => false, 'message' => 'Required table "' . $table . '" not found.');
+            }
+        }
+
+        $fee_type   = trim((string) ($feeItemData['fee_type'] ?? ''));
+        $code       = strtoupper(trim((string) ($feeItemData['code'] ?? '')));
+        $group_code = trim((string) ($feeItemData['group_code'] ?? ''));
+        $coverage   = trim((string) ($feeItemData['coverage'] ?? ''));
+        $amount     = (float) ($feeItemData['amount'] ?? 0);
+        $is_active  = isset($feeItemData['is_active']) ? ((string) $feeItemData['is_active'] === '1' ? 1 : 0) : 1;
+        $effective_from = !empty($feeItemData['effective_from']) ? (string) $feeItemData['effective_from'] : date('Y-m-d');
+        $effective_to   = !empty($feeItemData['effective_to']) ? (string) $feeItemData['effective_to'] : null;
+
+        if ($fee_type !== 'STAGE') {
+            return array('status' => true, 'message' => 'Not a STAGE fee item; skipping stage allocation sync.');
+        }
+        if ($code === '' || $group_code === '' || $coverage === '') {
+            return array('status' => false, 'message' => 'Stage fee items require code, group code and coverage.');
+        }
+
+        $group = $this->db->where('code', $group_code)->get('patient_flow_programme_group')->row();
+        if (!$group) {
+            return array('status' => false, 'message' => 'Programme group "' . $group_code . '" not found.');
+        }
+        $stage = $this->db->where('code', $code)->get('stage_master')->row();
+        if (!$stage) {
+            return array('status' => false, 'message' => 'Stage "' . $code . '" not found in stage_master.');
+        }
+
+        $save = array(
+            'group_id'        => (int) $group->id,
+            'coverage'        => $coverage,
+            'stage_id'        => (int) $stage->id,
+            'standard_amount' => $amount,
+            'effective_from'  => $effective_from,
+            'effective_to'    => $effective_to,
+        );
+
+        $existing = $this->db->where('group_id', (int) $group->id)
+            ->where('coverage', $coverage)
+            ->where('stage_id', (int) $stage->id)
+            ->where('effective_from', $effective_from)
+            ->get('patient_flow_programme_fee_stage_allocation')
+            ->row();
+        if ($existing) {
+            $this->db->where('id', (int) $existing->id);
+            $this->db->update('patient_flow_programme_fee_stage_allocation', $save);
+            $msg = 'Stage allocation updated.';
+        } else {
+            $this->db->insert('patient_flow_programme_fee_stage_allocation', $save);
+            $msg = 'Stage allocation created.';
+        }
+        return array('status' => true, 'message' => $msg);
+    }
+
+    /**
+     * Return the dynamic programme STAGE fee amount for a visit, or 0 when none
+     * applies (non-enrolled visit, no programme, no stage, or no matching fee).
+     * Resolution: visit -> programme -> group_code; visit's active enrollment
+     * -> coverage; visit's stage_code -> stage_id; then stage_allocation
+     * (synced from fee_master) with fee_master as fallback.
+     */
+    public function get_programme_stage_fee_for_visit($visit_id)
+    {
+        $visit_id = (int) $visit_id;
+        if ($visit_id <= 0 || !$this->db->table_exists('patient_flow_programme_fee_stage_allocation')) {
+            return 0;
+        }
+        $visit = $this->get_visit($visit_id);
+        if (!$visit) {
+            return 0;
+        }
+        if (strtolower((string) ($visit->programme_status ?? '')) !== 'enroll') {
+            return 0;
+        }
+        $ct_programme_id = !empty($visit->ct_programme_id) ? (int) $visit->ct_programme_id : 0;
+        if ($ct_programme_id <= 0) {
+            return 0;
+        }
+        $stage_code = !empty($visit->stage_code) ? (string) $visit->stage_code : '';
+        if ($stage_code === '') {
+            return 0;
+        }
+
+        $prog = $this->db->where('id', $ct_programme_id)->get('patient_flow_programme')->row();
+        if (!$prog) {
+            return 0;
+        }
+        $group = $this->db->where('id', (int) $prog->group_id)->get('patient_flow_programme_group')->row();
+        if (!$group) {
+            return 0;
+        }
+        $group_code = (string) $group->code;
+
+        $coverage = null;
+        $patient_id = !empty($visit->patient_id) ? (int) $visit->patient_id : 0;
+        if ($patient_id > 0 && $this->db->table_exists('patient_flow_patient_programme_enrollment')) {
+            $enr = $this->db->where('patient_id', $patient_id)
+                ->where('programme_id', $ct_programme_id)
+                ->where('status', 'ACTIVE')
+                ->get('patient_flow_patient_programme_enrollment')
+                ->row();
+            if ($enr) {
+                $coverage = (string) $enr->coverage;
+            }
+        }
+        if ($coverage === null) {
+            return 0;
+        }
+
+        $amount = $this->get_programme_stage_fee($group_code, $coverage, $stage_code);
+        return $amount ? (float) $amount : 0;
+    }
+
+    /**
+     * Look up the STAGE fee amount for group_code + coverage + stage_code.
+     * Prefers the synced stage_allocation row; falls back to fee_master directly.
+     */
+    private function get_programme_stage_fee($group_code, $coverage, $stage_code)
+    {
+        if (!$this->db->table_exists('patient_flow_programme_group')
+            || !$this->db->table_exists('stage_master')
+            || !$this->db->table_exists('patient_flow_programme_fee_stage_allocation')) {
+            return 0;
+        }
+        $group = $this->db->where('code', $group_code)->get('patient_flow_programme_group')->row();
+        if (!$group) {
+            return 0;
+        }
+        $stage = $this->db->where('code', $stage_code)->where('is_active', 1)->get('stage_master')->row();
+        if (!$stage) {
+            return 0;
+        }
+        $today = date('Y-m-d');
+        $row = $this->db->where('group_id', (int) $group->id)
+            ->where('coverage', $coverage)
+            ->where('stage_id', (int) $stage->id)
+            ->where('effective_from <=', $today)
+            ->group_start()
+            ->where('effective_to', null)
+            ->or_where('effective_to >=', $today)
+            ->group_end()
+            ->order_by('effective_from', 'desc')
+            ->get('patient_flow_programme_fee_stage_allocation')
+            ->row();
+        if ($row) {
+            return (float) $row->standard_amount;
+        }
+
+        // Fallback: read the fee_master STAGE row directly.
+        if (!$this->db->table_exists('patient_flow_fee_master')) {
+            return 0;
+        }
+        $frow = $this->db->where('fee_type', 'STAGE')
+            ->where('code', $stage_code)
+            ->where('group_code', $group_code)
+            ->where('coverage', $coverage)
+            ->where('is_active', 1)
+            ->get('patient_flow_fee_master')
+            ->row();
+        return $frow ? (float) $frow->amount : 0;
+    }
+
+    /**
      * Delete a fee master item.
      */
     public function delete_fee_item($id)

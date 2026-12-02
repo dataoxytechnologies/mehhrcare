@@ -1220,7 +1220,7 @@ $marital_status = $this->config->item('marital_status');
         shModal('myModal').show();
 
         $.ajax({
-            url: baseurl + 'admin/patientflow/patientflowbypatient/' + patient_id,
+            url: baseurl + 'admin/patientflow/patient_history_modal/' + patient_id,
             type: "GET",
             success: function(html) {
                 $('#myModal .modal-body').html(html);

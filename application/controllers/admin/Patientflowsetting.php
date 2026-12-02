@@ -218,6 +218,12 @@ class Patientflowsetting extends Admin_Controller
             'is_active'  => $this->input->post('is_active', true),
         );
         $res = $this->patientflow_model->save_fee_item($data, $id);
+        if ($res['status'] && !empty($data['fee_type']) && $data['fee_type'] === 'STAGE') {
+            $sync = $this->patientflow_model->sync_fee_item_to_stage_allocation($data);
+            if (!$sync['status']) {
+                $res['message'] .= ' (stage allocation sync: ' . $sync['message'] . ')';
+            }
+        }
         $this->response_json($res);
     }
 

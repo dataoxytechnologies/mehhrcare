@@ -422,7 +422,7 @@ if (!function_exists('pf_ct_age_label')) {
                                         // Hide it when the bill was settled via a payment gateway.
                                         $pf_show_cash_received = empty($pf_payment_mode) || $pf_payment_mode === 'Cash';
                                         if ($pf_show_cash_received): ?>
-                                        <div class="mt-1"><span class="badge <?php echo $pf_cash_badge_class; ?>"><?php echo $pf_cash_label; ?></span></div>
+                                        <!-- <div class="mt-1"><span class="badge <?php echo $pf_cash_badge_class; ?>"><?php echo $pf_cash_label; ?></span></div> -->
                                         <?php endif; ?>
                                         <?php
                                         // Payment method badge: shows how the programme bill was settled
@@ -452,6 +452,9 @@ if (!function_exists('pf_ct_age_label')) {
                                     <td class="align-middle text-center">
                                         <span class="badge <?php echo $pf_charge_class; ?>" title="<?php echo $this->lang->line('charge') ?: 'Charge'; ?>"><?php echo $pf_charge_label; ?></span>
                                         <?php echo !empty($v->charge_reference) ? htmlspecialchars((string) $v->charge_reference) : ''; ?>
+                                        <?php if ($pf_show_cash_received): ?>
+                                        <div class="mt-1"><span class="badge <?php echo $pf_cash_badge_class; ?>"><?php echo $pf_cash_label; ?></span></div>
+                                        <?php endif; ?>
                                     </td>
                                     <!-- <td class="align-middle text-center">
                                         <?php echo !empty($v->charge_reference) ? htmlspecialchars((string) $v->charge_reference) : '<span class="text-muted">—</span>'; ?>

@@ -207,6 +207,21 @@ class Patientflow extends Admin_Controller
             }
         }
 
+        // Override the charge amount for programme-enrolled visits with the
+        // dynamic programme STAGE fee (fee_master -> stage_allocation). Falls
+        // back to the existing OPD charge when no programme fee applies.
+        if (!empty($data['visits']) && $this->db->table_exists('patient_flow_programme_fee_stage_allocation')) {
+            foreach ($data['visits'] as $k => $vv) {
+                if (!empty($vv->ct_programme_id)
+                    && strtolower((string) ($vv->programme_status ?? '')) === 'enroll') {
+                    $programme_fee = $this->patientflow_model->get_programme_stage_fee_for_visit((int) $vv->id);
+                    if ($programme_fee > 0) {
+                        $data['visits'][$k]->charge_amount = $programme_fee;
+                    }
+                }
+            }
+        }
+
         // Filter dropdown: own levels for staff, all levels for superadmin.
         $data['levels']            = $ctx['allowed_level_ids'] === null ? $this->patientflow_model->get_chain() : $ctx['my_levels'];
         $data['filter_level']      = $filter_level;
@@ -4145,6 +4160,36 @@ class Patientflow extends Admin_Controller
         $this->load->view('layout/header', $data);
         $this->load->view('admin/patientflow/patient_history', $data);
         $this->load->view('layout/footer', $data);
+    }
+
+    /**
+     * AJAX: render patient history page content (without header/footer) for a modal.
+     * @param int $patient_id - patients.id
+     */
+    public function patient_history_modal($patient_id = 0)
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_view')) {
+            echo '<div class="text-danger text-center p-4">' . $this->lang->line('access_denied') . '</div>';
+            return;
+        }
+
+        $patient_id = intval($patient_id);
+        if (!$patient_id) {
+            echo '<div class="text-danger text-center p-4">Invalid patient id</div>';
+            return;
+        }
+
+        $patient = $this->db->where('id', $patient_id)->get('patients')->row();
+        if (!$patient) {
+            echo '<div class="text-danger text-center p-4">' . $this->lang->line('record_not_found') . '</div>';
+            return;
+        }
+
+        $data['title']   = 'Patient History';
+        $data['patient'] = $patient;
+        $data['visits']  = $this->patientflow_model->get_patient_history($patient_id);
+
+        echo $this->load->view('admin/patientflow/patient_history', $data, TRUE);
     }
 
     /**
