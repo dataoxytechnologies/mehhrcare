@@ -719,8 +719,17 @@ class Patientflow_model extends CI_Model
                 `is_current` TINYINT(1) NOT NULL DEFAULT 1,
                 `assigned_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (`id`),
-                UNIQUE KEY `uq_visit_current` (`visit_id`, `is_current`)
+                UNIQUE KEY `uq_visit_current` (`visit_id`, `stage_id`, `is_current`)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3");
+        }
+
+        // Fix unique key for existing installations: (visit_id, is_current) -> (visit_id, stage_id, is_current)
+        if ($this->db->table_exists('patient_flow_stage_assignment')) {
+            $indexes = $this->db->query("SHOW INDEX FROM `patient_flow_stage_assignment` WHERE Key_name = 'uq_visit_current'")->result();
+            if (!empty($indexes)) {
+                $this->db->query("ALTER TABLE `patient_flow_stage_assignment` DROP INDEX `uq_visit_current`");
+            }
+            $this->db->query("ALTER TABLE `patient_flow_stage_assignment` ADD UNIQUE KEY `uq_visit_current` (`visit_id`, `stage_id`, `is_current`)");
         }
 
         // 21) Patient flow prescription (medicine selection + approval workflow).
@@ -757,6 +766,20 @@ class Patientflow_model extends CI_Model
         }
         if ($this->db->table_exists('patient_flow_prescription') && !$this->db->field_exists('updated_at', 'patient_flow_prescription')) {
             $this->db->query("ALTER TABLE `patient_flow_prescription` ADD COLUMN `updated_at` DATETIME NULL DEFAULT NULL AFTER `updated_by`");
+        }
+        // Add dispensed_at / dispensed_by columns if missing (existing installations)
+        if ($this->db->table_exists('patient_flow_prescription') && !$this->db->field_exists('dispensed_at', 'patient_flow_prescription')) {
+            $this->db->query("ALTER TABLE `patient_flow_prescription` ADD COLUMN `dispensed_at` DATETIME NULL DEFAULT NULL AFTER `updated_at`");
+        }
+        if ($this->db->table_exists('patient_flow_prescription') && !$this->db->field_exists('dispensed_by', 'patient_flow_prescription')) {
+            $this->db->query("ALTER TABLE `patient_flow_prescription` ADD COLUMN `dispensed_by` INT NULL DEFAULT NULL AFTER `dispensed_at`");
+        }
+        // Add dispensed_at / dispensed_by columns if missing (existing installations)
+        if ($this->db->table_exists('patient_flow_prescription') && !$this->db->field_exists('dispensed_at', 'patient_flow_prescription')) {
+            $this->db->query("ALTER TABLE `patient_flow_prescription` ADD COLUMN `dispensed_at` DATETIME NULL DEFAULT NULL AFTER `updated_at`");
+        }
+        if ($this->db->table_exists('patient_flow_prescription') && !$this->db->field_exists('dispensed_by', 'patient_flow_prescription')) {
+            $this->db->query("ALTER TABLE `patient_flow_prescription` ADD COLUMN `dispensed_by` INT NULL DEFAULT NULL AFTER `dispensed_at`");
         }
         // reason column moved to patient_flow_visits table; drop if still present on prescription table
         $fields = $this->db->list_fields('patient_flow_prescription');
@@ -1468,10 +1491,14 @@ class Patientflow_model extends CI_Model
         // visit disappears from their list automatically.
         if (is_array($allowed_level_ids)) {
             if (empty($allowed_level_ids)) {
-                // Staff has no mapped levels -> sees nothing.
-                return array();
+                // Staff has no mapped levels -> sees nothing. Add an impossible
+                // condition so the query still runs and resets the query builder
+                // state (otherwise get_constitution_lookups() leaks into the
+                // dirty QB state and produces ambiguous-column errors).
+                $this->db->where('v.id', 0);
+            } else {
+                $this->db->where_in('v.current_level_id', $allowed_level_ids);
             }
-            $this->db->where_in('v.current_level_id', $allowed_level_ids);
         }
         $this->db->order_by('v.created_at', 'desc');
         $this->db->limit($limit);
@@ -1899,6 +1926,15 @@ class Patientflow_model extends CI_Model
         $this->db->update('patient_flow_visits', array(
             'cash_received' => $received,
         ));
+
+        // Cash received means the charge is settled in cash: mark the charge
+        // collected (paid) with mode Cash. Clearing cash received reverts the
+        // charge to pending so the board badge stays consistent.
+        if ($received === 1) {
+            $this->set_charge_status($visit_id, 'paid', 'Cash', $staff_id, $role_id);
+        } else {
+            $this->set_charge_status($visit_id, 'pending', null, $staff_id, $role_id);
+        }
 
         $this->add_log(array(
             'visit_id'      => $visit_id,
@@ -2423,11 +2459,17 @@ class Patientflow_model extends CI_Model
         }
 
         if ($stage_row) {
+            // Deactivate any existing current stage for this visit so the
+            // unique key (visit_id, stage_id, is_current) is not violated.
+            $this->db->where('visit_id', $visit_id)
+                ->where('is_current', 1)
+                ->update('patient_flow_stage_assignment', array('is_current' => 0));
+
             $this->db->insert('patient_flow_stage_assignment', array(
-                'visit_id' => $visit_id,
-                'stage_id' => (int) $stage_row->id,
-                'stage_code' => $stage_row->code,
-                'is_current' => 1,
+                'visit_id'    => $visit_id,
+                'stage_id'    => (int) $stage_row->id,
+                'stage_code'  => $stage_row->code,
+                'is_current'  => 1,
                 'assigned_at' => date('Y-m-d H:i:s'),
             ));
         }

@@ -1069,7 +1069,7 @@ class Patientflow extends Admin_Controller
                     return;
                 }
 
-                $sale_rate = (float) ($med->sale_rate ?: 0);
+                $sale_rate = (float) (isset($med->sale_rate) ? $med->sale_rate : 0);
                 $medicines[] = array(
                     'pharmacy_bill_basic_id'   => 0,
                     'medicine_batch_detail_id' => (int) $batch->id,
@@ -5073,7 +5073,9 @@ foreach ($slots as $pfx => $label) {
                     break;
                 }
 
-                $sale_rate = (float) ($med->sale_rate ?: 0);
+                // $sale_rate = (float) ($med->sale_rate ?: 0);
+                
+                $sale_rate = (float) (isset($med->sale_rate) ? $med->sale_rate : 0);
                 $medicines[] = array(
                     'pharmacy_bill_basic_id'   => 0,
                     'medicine_batch_detail_id' => (int) $batch->id,
