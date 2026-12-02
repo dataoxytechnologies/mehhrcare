@@ -1918,6 +1918,166 @@ class Patientflow extends Admin_Controller
     }
 
     /**
+     * AJAX: Mark the programme bill as paid by Cash (isolated from charge state).
+     * Sets billing_status='paid', billing_payment_mode='Cash', and records the
+     * paid timestamp + staff. Duplicate-safe: no-op when already paid.
+     */
+    public function mark_billing_paid_cash($visit_id = 0)
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_add')) {
+            echo json_encode(array('status' => false, 'message' => 'Permission denied.'));
+            return;
+        }
+
+        $visit_id = intval($visit_id);
+        if (!$visit_id) {
+            echo json_encode(array('status' => false, 'message' => 'Invalid visit.'));
+            return;
+        }
+
+        $visit = $this->patientflow_model->get_visit($visit_id);
+        if (!$visit) {
+            echo json_encode(array('status' => false, 'message' => 'Visit not found.'));
+            return;
+        }
+
+        // Duplicate-safe: already paid.
+        if (!empty($visit->billing_status) && $visit->billing_status === 'paid') {
+            echo json_encode(array(
+                'status'  => false,
+                'message' => 'Billing is already paid.',
+            ));
+            return;
+        }
+
+        // Permission: same guard as set_billing_status (can_generate_billing_ref).
+        $ctx = $this->pf_context();
+        $may_manage = $this->pf_has_level_flag($ctx, 'can_generate_billing_ref');
+        if (!$may_manage) {
+            echo json_encode(array('status' => false, 'message' => 'Permission denied.'));
+            return;
+        }
+
+        $role_id = null;
+        $role_json = $this->customlib->getStaffRole();
+        if ($role_json) {
+            $role_data = json_decode($role_json, true);
+            $role_id = isset($role_data['id']) ? $role_data['id'] : null;
+        }
+
+        $result = $this->patientflow_model->update_visit($visit_id, array(
+            'billing_status'         => 'paid',
+            'billing_payment_mode'   => 'Cash',
+            'billing_paid_at'        => date('Y-m-d H:i:s'),
+            'billing_paid_by'        => $this->customlib->getStaffID(),
+            'razorpay_payment_id'    => null,
+        ));
+
+        // Also mark the linked programme invoice as PAID so the print view reflects it.
+        if ($result && !empty($visit->invoice_no) && $this->db->table_exists('patient_flow_fee_invoice')) {
+            $this->db->where('invoice_no', trim((string) $visit->invoice_no))
+                ->where('invoice_type', 'PROGRAMME')
+                ->update('patient_flow_fee_invoice', array('status' => 'PAID'));
+        }
+
+        if ($result) {
+            $this->patientflow_model->add_log(array(
+                'visit_id'      => $visit_id,
+                'from_level_id' => $visit->current_level_id,
+                'to_level_id'   => $visit->current_level_id,
+                'action'        => 'billing_paid_cash',
+                'remarks'       => 'Billing marked paid via Cash (Ref: ' . (!empty($visit->billing_reference) ? $visit->billing_reference : '-') . ')',
+                'acted_by'      => $this->customlib->getStaffID(),
+                'acted_role_id' => $role_id,
+            ));
+            echo json_encode(array(
+                'status'  => true,
+                'message' => 'Billing marked paid via Cash.',
+            ));
+        } else {
+            echo json_encode(array(
+                'status'  => false,
+                'message' => 'Failed to mark billing paid.',
+            ));
+        }
+    }
+
+    /**
+     * AJAX: Set the programme bill payment mode to Cash only (without marking paid).
+     * This makes the "Pay by Cash" action-column button visible so staff can then
+     * mark the billing status as paid. Isolated from charge state.
+     */
+    public function set_billing_payment_mode_cash($visit_id = 0)
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_add')) {
+            echo json_encode(array('status' => false, 'message' => 'Permission denied.'));
+            return;
+        }
+
+        $visit_id = intval($visit_id);
+        if (!$visit_id) {
+            echo json_encode(array('status' => false, 'message' => 'Invalid visit.'));
+            return;
+        }
+
+        $visit = $this->patientflow_model->get_visit($visit_id);
+        if (!$visit) {
+            echo json_encode(array('status' => false, 'message' => 'Visit not found.'));
+            return;
+        }
+
+        // Already paid: nothing to select.
+        if (!empty($visit->billing_status) && $visit->billing_status === 'paid') {
+            echo json_encode(array(
+                'status'  => false,
+                'message' => 'Billing is already paid.',
+            ));
+            return;
+        }
+
+        // Permission: same guard as set_billing_status (can_generate_billing_ref).
+        $ctx = $this->pf_context();
+        $may_manage = $this->pf_has_level_flag($ctx, 'can_generate_billing_ref');
+        if (!$may_manage) {
+            echo json_encode(array('status' => false, 'message' => 'Permission denied.'));
+            return;
+        }
+
+        $role_id = null;
+        $role_json = $this->customlib->getStaffRole();
+        if ($role_json) {
+            $role_data = json_decode($role_json, true);
+            $role_id = isset($role_data['id']) ? $role_data['id'] : null;
+        }
+
+        $result = $this->patientflow_model->update_visit($visit_id, array(
+            'billing_payment_mode'   => 'Cash',
+            'razorpay_payment_id'    => null,
+        ));
+
+        if ($result) {
+            $this->patientflow_model->add_log(array(
+                'visit_id'      => $visit_id,
+                'from_level_id' => $visit->current_level_id,
+                'to_level_id'   => $visit->current_level_id,
+                'action'        => 'billing_payment_mode_cash',
+                'remarks'       => 'Billing payment mode set to Cash (Ref: ' . (!empty($visit->billing_reference) ? $visit->billing_reference : '-') . ')',
+                'acted_by'      => $this->customlib->getStaffID(),
+                'acted_role_id' => $role_id,
+            ));
+            echo json_encode(array(
+                'status'  => true,
+                'message' => 'Payment mode set to Cash.',
+            ));
+        } else {
+            echo json_encode(array(
+                'status'  => false,
+                'message' => 'Failed to set payment mode.',
+            ));
+        }
+    }
+
+    /**
      * Full-page printable billing slip (opens in a new tab). Requires the
      * can_print_billing level flag (superadmin bypasses); the billing
      * management controls are NOT rendered here.
@@ -2655,6 +2815,12 @@ class Patientflow extends Admin_Controller
                 'billing_paid_by'        => $this->customlib->getStaffID(),
                 'razorpay_payment_id'    => $transactionid,
             ));
+            // Also mark the linked programme invoice as PAID so the print view reflects it.
+            if (!empty($visit->invoice_no) && $this->db->table_exists('patient_flow_fee_invoice')) {
+                $this->db->where('invoice_no', trim((string) $visit->invoice_no))
+                    ->where('invoice_type', 'PROGRAMME')
+                    ->update('patient_flow_fee_invoice', array('status' => 'PAID'));
+            }
         }
 
         echo json_encode(array('insert_id' => $insert_id));

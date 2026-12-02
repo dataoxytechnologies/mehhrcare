@@ -741,14 +741,23 @@ if (!function_exists('pf_ct_age_label')) {
                                          <i class="fa fa-plus"></i> &nbsp;<?php echo $this->lang->line('generate_bill') ?: 'Generate Bill'; ?>
                                      </button>
                                      <?php } ?>
-                                       <?php // if ($pf_can_manage_billing && !empty($v->has_programme_bill)) { ?>
-                                        <?php if (!empty($v->has_programme_bill) && (empty($v->billing_status) || $v->billing_status !== 'paid')) { ?>
+                                        <?php // if ($pf_can_manage_billing && !empty($v->has_programme_bill)) { ?>
+                                         <?php if (!empty($v->has_programme_bill) && (empty($v->billing_status) || $v->billing_status !== 'paid')) { ?>
                                         <button type="button" class="btn btn-sm btn-outline-info w-100 mb-1 pf-open-qr-modal"
                                                 data-visit-id="<?php echo (int) $v->id; ?>"
                                                 data-bs-toggle="tooltip"
                                                 title="<?php echo $this->lang->line('pay') ?: 'Pay'; ?>">
                                             <i class="fa fa-qrcode"></i> &nbsp;<?php echo $this->lang->line('pay') ?: 'Pay'; ?>
                                         </button>
+                                        <?php if ((!empty($v->billing_payment_mode) && $v->billing_payment_mode === 'Cash')) { ?>
+                                        <button type="button" class="btn btn-sm btn-outline-success w-100 mb-1 pf-mark-billing-paid-cash"
+                                                data-visit-id="<?php echo (int) $v->id; ?>"
+                                                data-billing-amount="<?php echo (float) ($v->charge_amount ?: 0); ?>"
+                                                data-bs-toggle="tooltip"
+                                                title="Mark Billing Paid by Cash">
+                                            <i class="fas fa-money-bill-wave"></i>&nbsp;Bill Pay by Cash
+                                        </button>
+                                        <?php } ?>
                                         <?php } ?>
                                         <?php if ($pf_owned && !empty($v->has_programme_bill) && $v->billing_status === 'paid' && $v->status !== 'completed' && !empty($pf_final_level) && (int) $v->current_level_id === (int) $pf_final_level->id) { ?>
                                         <button type="button" class="btn btn-sm btn-outline-success w-100 mb-1 pf-dispatch-pharmacy"
@@ -4845,7 +4854,7 @@ $(document).on('click', '.pf-open-qr-modal', function () {
     if (!visitId) { return; }
     var $modal = $('#pfQrPaymentModal');
     var $body = $('#pfQrPaymentModalBody');
-    $body.html('<div class="text-center py-4"><i class="fas fa-circle-notch fa-spin fa-2x text-muted mb-2"></i><div class="text-muted small">Loading QR code...</div></div>');
+    $body.attr('data-visit-id', visitId).html('<div class="text-center py-4"><i class="fas fa-circle-notch fa-spin fa-2x text-muted mb-2"></i><div class="text-muted small">Loading QR code...</div></div>');
     bootstrap.Modal.getOrCreateInstance(document.getElementById('pfQrPaymentModal')).show();
     $.ajax({
         url: '<?php echo site_url('admin/patientflow/generate_qr_code/'); ?>' + visitId,
@@ -4951,6 +4960,76 @@ $(document).on('click', '#btn-check-payment', function () {
 
 });  // close pf-open-qr-modal handler
 
+/* Mark Billing Paid by Cash: action-column button + modal button. */
+$(document).on('click', '.pf-mark-billing-paid-cash', function () {
+    var $btn = $(this);
+    if ($btn.prop('disabled')) { return; }
+    var visitId = $btn.data('visit-id');
+    // Modal button doesn't store visit-id on itself; read it from the modal body.
+    if (!visitId) {
+        visitId = $('#pfQrPaymentModalBody').attr('data-visit-id');
+    }
+    if (!visitId) { return; }
+
+    $btn.prop('disabled', true).find('i').addClass('fa-spin');
+
+    $.ajax({
+        url: '<?php echo site_url('admin/patientflow/mark_billing_paid_cash/'); ?>' + visitId,
+        type: 'POST',
+        dataType: 'json',
+        success: function (resp) {
+            if (resp && resp.status) {
+                // Close any open modal and refresh to show updated status.
+                var modal = bootstrap.Modal.getInstance(document.getElementById('pfQrPaymentModal'));
+                if (modal) { modal.hide(); }
+                window.location.assign('<?php echo base_url('admin/patientflow'); ?>?paid=cash');
+            } else {
+                alert(resp && resp.message ? resp.message : 'Failed to mark billing paid.');
+                $btn.prop('disabled', false).find('i').removeClass('fa-spin');
+            }
+        },
+        error: function () {
+            alert('Server error while marking billing paid.');
+            $btn.prop('disabled', false).find('i').removeClass('fa-spin');
+        }
+    });
+});
+
+/* Set Billing Payment Mode to Cash: modal button only sets the mode
+   (does not mark paid). After setting, the action-column "Pay by Cash"
+   button becomes visible. */
+$(document).on('click', '.pf-set-billing-payment-cash', function () {
+    var $btn = $(this);
+    if ($btn.prop('disabled')) { return; }
+    var visitId = $btn.data('visit-id');
+    if (!visitId) {
+        visitId = $('#pfQrPaymentModalBody').attr('data-visit-id');
+    }
+    if (!visitId) { return; }
+
+    $btn.prop('disabled', true).find('i').addClass('fa-spin');
+
+    $.ajax({
+        url: '<?php echo site_url('admin/patientflow/set_billing_payment_mode_cash/'); ?>' + visitId,
+        type: 'POST',
+        dataType: 'json',
+        success: function (resp) {
+            if (resp && resp.status) {
+                var modal = bootstrap.Modal.getInstance(document.getElementById('pfQrPaymentModal'));
+                if (modal) { modal.hide(); }
+                window.location.assign('<?php echo base_url('admin/patientflow'); ?>?cash_mode=1');
+            } else {
+                alert(resp && resp.message ? resp.message : 'Failed to set payment mode.');
+                $btn.prop('disabled', false).find('i').removeClass('fa-spin');
+            }
+        },
+        error: function () {
+            alert('Server error while setting payment mode.');
+            $btn.prop('disabled', false).find('i').removeClass('fa-spin');
+        }
+    });
+});
+
 </script>
 
 <!-- ===== QR Payment Modal ===== -->
@@ -4972,6 +5051,9 @@ $(document).on('click', '#btn-check-payment', function () {
             <div class="modal-footer">
                 <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">
                     <?php echo $this->lang->line('close') ?: 'Close'; ?>
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-success pf-set-billing-payment-cash" data-visit-id="" data-cash-action="set_mode" data-bs-toggle="tooltip" title="Pay by Cash">
+                    <i class="fa fa-money-bill-wave me-1"></i> Pay by Cash
                 </button>
             </div>
         </div>

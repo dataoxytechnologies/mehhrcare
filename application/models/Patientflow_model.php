@@ -1381,7 +1381,7 @@ class Patientflow_model extends CI_Model
     public function update_visit($id, $data)
     {
         $this->db->where('id', $id);
-        $this->db->update('patient_flow_visits', $data);
+        return $this->db->update('patient_flow_visits', $data);
     }
 
     /**
