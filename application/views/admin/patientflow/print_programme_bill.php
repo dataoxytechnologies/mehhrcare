@@ -181,7 +181,7 @@
             <div class="card">
                 <div><span class="label">Visit No</span><span class="value"><?php echo htmlspecialchars((string) ($visit->visit_no ?? 'N/A')); ?></span></div>
                 <div><span class="label">Invoice Date</span><span class="value"><?php echo !empty($invoice->invoice_date) ? htmlspecialchars(date('d M Y', strtotime($invoice->invoice_date))) : 'N/A'; ?></span></div>
-                <div><span class="label">Billing Status</span><span class="value"><?php echo htmlspecialchars((string) ($invoice->status ?? 'PAID')); ?></span></div>
+                <div><span class="label">Billing Status</span><span class="value"><?php echo htmlspecialchars((string) ($invoice->status ?? 'pending')); ?></span></div>
             </div>
         </div>
 
@@ -218,7 +218,7 @@
         </table>
 
         <?php if (!empty($prescriptions)): ?>
-            <table width="100%" height="100%" cellpadding="3" cellspacing="0" border="1">
+            <!-- <table width="100%" height="100%" cellpadding="3" cellspacing="0" border="1">
                 <thead>
                     <tr>
                         <th colspan="2">Medicine &amp; Dosage</th>
@@ -255,7 +255,7 @@
                         </tr>
                     <?php endforeach; ?>
                 </tbody>
-            </table>
+            </table> -->
         <?php endif; ?>
 
         <table width="100%" height="100%" cellpadding="3" cellspacing="0" border="1">

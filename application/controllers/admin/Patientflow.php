@@ -128,6 +128,19 @@ class Patientflow extends Admin_Controller
         );
         $data['filter_status']     = $filter_status;
 
+        // Backfill charge_amount for existing visits that have an OPD linked
+        // but no charge amount yet (e.g. created before this field existed).
+        if (!empty($data['visits'])) {
+            foreach ($data['visits'] as $k => $vv) {
+                if (!empty($vv->opd_id) && empty($vv->charge_amount)) {
+                    $net = $this->patientflow_model->sync_visit_amount_from_opd((int) $vv->id);
+                    if ($net !== null) {
+                        $data['visits'][$k]->charge_amount = $net;
+                    }
+                }
+            }
+        }
+
         // Constitution lookups for the case-taking modal selects (BOD/FSH/NOS
         // slots come from the body-build / face-shape / nose-type masters).
         $data['body_builds']       = $this->patientflow_model->get_constitution_lookups('body', true);
@@ -200,6 +213,9 @@ class Patientflow extends Admin_Controller
         $data['filter_search']     = $filter_search;
         $data['pf_is_superadmin']  = $ctx['is_superadmin'];
         $data['pf_my_levels']      = $ctx['my_levels'];
+        // Terminal (last) level of the chain — used to gate the Pharmacy
+        // Dispatch button to visits parked on the final flow level.
+        $data['pf_final_level']    = $this->patientflow_model->get_final_level('P1');
 
         // Payment-status permission: a staff may toggle a visit's payment
         // status if superadmin OR any of their levels has the
@@ -237,6 +253,9 @@ class Patientflow extends Admin_Controller
         // Programme-status permission from the can_change_programme_status level flag.
         $data['pf_can_programme_status'] = $this->pf_has_level_flag($ctx, 'can_change_programme_status');
         $data['programme_statuses'] = $this->patientflow_model->programme_statuses();
+
+        // Medicine approval permission from the can_medicine_approval level flag.
+        $data['pf_can_medicine_approval'] = $this->pf_has_level_flag($ctx, 'can_medicine_approval');
 
         // Billing permissions from level flags.
         $data['pf_can_generate_billing'] = $this->pf_has_level_flag($ctx, 'can_generate_billing_ref');
@@ -382,6 +401,7 @@ class Patientflow extends Admin_Controller
             'current_level_id'    => $first_level ? $first_level->id : null,
             'level_started_at'    => date('Y-m-d H:i:s'),
             'amount'              => 0,
+            'charge_amount'       => 0,
             'payment_status'      => 'pending',
             'created_by'          => $this->customlib->getStaffID(),
         ));
@@ -557,6 +577,77 @@ class Patientflow extends Admin_Controller
             }
         }
         redirect('admin/patientflow');
+    }
+
+    /**
+     * Approve or reject medicines for a visit.
+     * Only the 2nd senior doctor (level owning can_medicine_approval) may do this.
+     *
+     * @param int $visit_id
+     * @param string $action 'approve' or 'reject'
+     */
+    public function medicine_approval($visit_id = 0, $action = 'approve')
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_view')) {
+            echo json_encode(array('status' => false, 'message' => 'Access denied.'));
+            return;
+        }
+
+        $visit_id = intval($visit_id);
+        $action   = in_array($action, array('approve', 'reject'), true) ? $action : 'approve';
+
+        if (!$visit_id) {
+            echo json_encode(array('status' => false, 'message' => 'Invalid visit ID.'));
+            return;
+        }
+
+        $ctx = $this->pf_context();
+
+        // Ownership gate: superadmin OR any of the staff's levels has can_medicine_approval
+        $may_approve = $ctx['is_superadmin'] || $this->pf_has_level_flag($ctx, 'can_medicine_approval');
+
+        if (!$may_approve) {
+            echo json_encode(array('status' => false, 'message' => 'Access denied.'));
+            return;
+        }
+
+        // Ensure the visit is parked at one of the staff's levels (unless superadmin)
+        $visit = $this->patientflow_model->get_visit($visit_id);
+        if (!$visit) {
+            echo json_encode(array('status' => false, 'message' => 'Visit not found.'));
+            return;
+        }
+
+        if (!$ctx['is_superadmin']) {
+            $owned = false;
+            foreach ($ctx['my_levels'] as $ml) {
+                if ((int) $ml->id === (int) $visit->current_level_id) {
+                    $owned = true;
+                    break;
+                }
+            }
+            if (!$owned) {
+                echo json_encode(array('status' => false, 'message' => 'You do not own this visit\'s current level.'));
+                return;
+            }
+        }
+
+        $role_id = null;
+        $role_json = $this->customlib->getStaffRole();
+        if ($role_json) {
+            $role_data = json_decode($role_json, true);
+            $role_id = isset($role_data['id']) ? $role_data['id'] : null;
+        }
+
+        $result = $this->patientflow_model->approve_medicines(
+            $visit_id,
+            $action,
+            $this->customlib->getStaffID(),
+            $role_id,
+            $this->input->post('remarks', true)
+        );
+
+        echo json_encode($result);
     }
 
     /**
@@ -1576,11 +1667,49 @@ class Patientflow extends Admin_Controller
             $this->patientflow_model->sync_visit_amount_from_opd($visit_id);
 
             $pf_before = $this->patientflow_model->get_visit($visit_id);
-            $result = $this->patientflow_model->advance_visit(
-                $visit_id,
-                $this->customlib->getStaffID(),
-                $role_id
-            );
+
+            // If the visit is already enrolled in a programme AND the stage is
+            // beyond Q1S1 (e.g. Q1S2, Q2S1, ...), skip any level that has the
+            // can_change_programme_status flag so the patient flow does not stop
+            // at a programme-status check level.
+            $skip_programme_levels = false;
+            if (!empty($pf_before->programme_status)
+                && strtolower((string) $pf_before->programme_status) === 'enroll'
+                && !empty($pf_before->stage_code)) {
+                $stage_code = strtoupper(trim((string) $pf_before->stage_code));
+                if (preg_match('/^Q(\d+)S(\d+)$/', $stage_code, $m)) {
+                    $quarter = (int) $m[1];
+                    $stage = (int) $m[2];
+                    if ($quarter > 1 || ($quarter === 1 && $stage > 1)) {
+                        $skip_programme_levels = true;
+                    }
+                }
+            }
+
+            if ($skip_programme_levels) {
+                // Keep advancing past levels that have can_change_programme_status = 1.
+                do {
+                    $result = $this->patientflow_model->advance_visit(
+                        $visit_id,
+                        $this->customlib->getStaffID(),
+                        $role_id
+                    );
+                    if (!$result['status'] || empty($result['next_level_id'])) {
+                        break;
+                    }
+                    $next_level = $this->patientflow_model->get((int) $result['next_level_id']);
+                    if ($next_level && (int) $next_level->can_change_programme_status === 1) {
+                        continue;
+                    }
+                    break;
+                } while (true);
+            } else {
+                $result = $this->patientflow_model->advance_visit(
+                    $visit_id,
+                    $this->customlib->getStaffID(),
+                    $role_id
+                );
+            }
             if ($result['status']) {
                 $this->session->set_flashdata('success_msg', $this->lang->line('visit_forwarded'));
 
@@ -1986,10 +2115,9 @@ class Patientflow extends Admin_Controller
     }
 
     /**
-     * Redirect to the patient flow payment page for a visit.
-     * Replaces the former QR code page: clicking "Pay" on the board now goes
-     * straight to admin/patientflow/pay?ref=billing_reference where the
-     * Razorpay checkout (or manual payment form) is rendered.
+     * Generate a Razorpay UPI QR code for the visit's programme bill and show
+     * a scannable payment page. Replaces the former redirect to pay().
+     * Keeps Razorpay Checkout as a fallback button for patients who cannot scan.
      * Gated to level 2 (billing) management: superadmin, or a staff whose
      * role owns the visit's current level when that level is level 2.
      */
@@ -2011,13 +2139,12 @@ class Patientflow extends Admin_Controller
             redirect('admin/patientflow');
         }
 
-        // Duplicate payment prevention: do not open the pay page for an
+        // Duplicate payment prevention: do not open a QR page for an
         // already-paid visit.
         if (!empty($visit->billing_status) && $visit->billing_status === 'paid') {
             $this->session->set_flashdata('info_msg', 'This visit has already been paid.');
             redirect('admin/patientflow');
         }
-        
 
         $paymentRef = !empty($visit->billing_reference) ? $visit->billing_reference : $visit->visit_no;
         if (empty($paymentRef)) {
@@ -2025,7 +2152,303 @@ class Patientflow extends Admin_Controller
             redirect('admin/patientflow');
         }
 
-        redirect('admin/patientflow/pay?ref=' . urlencode($paymentRef));
+        // If Razorpay is not the active gateway, fall back to the existing
+        // pay page (Razorpay Checkout or manual form).
+        $active_method = $this->paymentsetting_model->getActiveMethod();
+        if (empty($active_method) || $active_method->payment_type !== 'razorpay') {
+            $this->session->set_flashdata('info_msg', 'Razorpay is not the active payment gateway.');
+            redirect('admin/patientflow/pay?ref=' . urlencode($paymentRef));
+        }
+
+        $total_amount = $this->patientflow_model->getProgrammeBillAmount((int) $visit->id);
+        if ($total_amount <= 0) {
+            $this->session->set_flashdata('error_msg', 'No amount due for this visit.');
+            redirect('admin/patientflow');
+        }
+
+        $key_id = !empty($active_method->api_publishable_key) ? $active_method->api_publishable_key : '';
+        $key_secret = !empty($active_method->api_secret_key) ? $active_method->api_secret_key : '';
+        $this->load->library('razorpay_qr_lib', array('key_id' => $key_id, 'key_secret' => $key_secret));
+
+        $customer = array(
+            'name'   => !empty($visit->patient_name) ? $visit->patient_name : 'Patient',
+            'contact' => !empty($visit->mobileno) ? $visit->mobileno : '',
+            'email'   => !empty($visit->email) ? $visit->email : '',
+        );
+        $notes = array(
+            'visit_id'          => (int) $visit->id,
+            'visit_no'          => $visit->visit_no,
+            'billing_reference' => $paymentRef,
+            'patient_name'      => $visit->patient_name,
+        );
+
+        $qr_name = 'Patient Flow — ' . $paymentRef;
+        $result = $this->razorpay_qr_lib->create_qr(array(
+            'amount'       => $total_amount,
+            'name'         => $qr_name,
+            'description'  => 'Programme bill payment — ' . $qr_name,
+            'customer'     => $customer,
+            'notes'        => $notes,
+        ));
+
+        if (!$result['success']) {
+            $this->session->set_flashdata('error_msg', 'Failed to generate QR code: ' . $result['error']);
+            redirect('admin/patientflow/pay?ref=' . urlencode($paymentRef));
+        }
+
+        // Store the Razorpay QR code id for later verification.
+        $this->patientflow_model->update_visit((int) $visit->id, array(
+            'razorpay_qr_code_id' => $result['data']['id'],
+        ));
+
+        // Return JSON for AJAX (modal) requests; render full page otherwise.
+        if ($this->input->is_ajax_request()) {
+            header('Content-Type: application/json');
+            echo json_encode(array(
+                'status'        => true,
+                'visit_id'      => (int) $visit->id,
+                'qr_code_image' => $result['data']['qr_code'],
+                'qr_short_url'  => !empty($result['data']['short_url']) ? $result['data']['short_url'] : '',
+                'total_amount'  => $total_amount,
+                'currency'      => $this->customlib->getHospitalCurrencyFormat(),
+            ));
+            return;
+        }
+
+        $data['visit']               = $visit;
+        $data['visit_id']            = (int) $visit->id;
+        $data['patient_name']        = $visit->patient_name;
+        $data['visit_no']            = $visit->visit_no;
+        $data['billing_reference']   = $paymentRef;
+        $data['total_amount']        = $total_amount;
+        $data['currency_symbol']     = $this->customlib->getHospitalCurrencyFormat();
+        $data['qr_code_id']          = $result['data']['id'];
+        $data['qr_code_image']       = $result['data']['qr_code'];
+        $data['qr_short_url']        = $result['data']['short_url'];
+        $data['fallback_pay_url']    = base_url('admin/patientflow/pay?ref=' . urlencode($paymentRef));
+        $data['verify_url']          = base_url('admin/patientflow/verify_qr_payment/' . (int) $visit->id);
+        $data['setting']             = $this->setting_model->get();
+
+        $this->load->view('layout/header', $data);
+        $this->load->view('admin/patientflow/qr_payment', $data);
+        $this->load->view('layout/footer', $data);
+    }
+
+    /**
+     * AJAX: Verify Razorpay QR payment status for a visit.
+     * Polls GET /v1/qr_codes/:id and marks the visit paid when status is paid.
+     * Supports ?type=charge to mark the charge collected instead of the bill.
+     */
+    // public function verify_qr_payment($visit_id = 0)
+    // {
+    //     if (!$this->rbac->hasPrivilege('patient_flow', 'can_view')) {
+    //         echo json_encode(array('status' => false, 'message' => 'Permission denied', 'debug' => 'rbac_check_failed'));
+    //         return;
+    //     }
+
+    //     $visit_id = intval($visit_id);
+    //     if (!$visit_id) {
+    //         echo json_encode(array('status' => false, 'message' => 'Invalid visit.', 'debug' => 'invalid_visit_id'));
+    //         return;
+    //     }
+
+    //     $payment_type = strtolower(trim((string) $this->input->get('type', true)));
+    //     $is_charge  = ($payment_type === 'charge');
+
+    //     $visit = $this->patientflow_model->get_visit($visit_id);
+    //     if (!$visit) {
+    //         echo json_encode(array('status' => false, 'message' => 'Visit not found.', 'debug' => 'visit_not_found'));
+    //         return;
+    //     }
+
+    //     $qr_code_id = !empty($visit->razorpay_qr_code_id) ? $visit->razorpay_qr_code_id : '';
+    //     if (empty($qr_code_id)) {
+    //         echo json_encode(array('status' => false, 'message' => 'No QR code found for this visit.', 'debug' => 'no_qr_code_id', 'visit_id' => $visit_id));
+    //         return;
+    //     }
+
+    //     // Already paid — nothing to do.
+    //     if ($is_charge) {
+    //         if ((string) $visit->charge_status === 'paid') {
+    //             echo json_encode(array('status' => true, 'paid' => true, 'message' => 'Charge already collected.', 'debug' => 'already_paid_charge'));
+    //             return;
+    //         }
+    //     } else {
+    //         if (!empty($visit->billing_status) && $visit->billing_status === 'paid') {
+    //             echo json_encode(array('status' => true, 'paid' => true, 'message' => 'Already paid.', 'debug' => 'already_paid_billing'));
+    //             return;
+    //         }
+    //     }
+
+    //     $active_method = $this->paymentsetting_model->getActiveMethod();
+    //     $key_id = !empty($active_method->api_publishable_key) ? $active_method->api_publishable_key : '';
+    //     $key_secret = !empty($active_method->api_secret_key) ? $active_method->api_secret_key : '';
+    //     $this->load->library('razorpay_qr_lib', array('key_id' => $key_id, 'key_secret' => $key_secret));
+
+    //     $result = $this->razorpay_qr_lib->fetch_qr($qr_code_id);
+    //     if (!$result['success']) {
+    //         echo json_encode(array('status' => false, 'paid' => false, 'message' => $result['error'], 'debug' => 'razorpay_fetch_failed', 'qr_code_id' => $qr_code_id));
+    //         return;
+    //     }
+
+    //     $data = $result['data'];
+    //     // Razorpay v1/payments/qr_codes/{qr_code_id} returns QR code object at top level.
+    //     // Payment is received if status is 'paid' OR payments_count_received > 0 OR payments_amount_received > 0.
+    //     $status = !empty($data['status']) ? (string) $data['status'] : '';
+    //     $payments_count = !empty($data['payments_count_received']) ? (int) $data['payments_count_received'] : 0;
+    //     $payments_amount = !empty($data['payments_amount_received']) ? (float) $data['payments_amount_received'] : 0;
+    //     $paid = ($status === 'paid' || $payments_count > 0 || $payments_amount > 0);
+
+    //     if ($paid) {
+    //         // Mark the visit as paid (duplicate-safe).
+    //         $current = $this->patientflow_model->get_visit($visit_id);
+    //         if ($current) {
+    //             if ($is_charge && (string) $current->charge_status !== 'paid') {
+    //                 $this->patientflow_model->update_visit($visit_id, array(
+    //                     'charge_status'          => 'paid',
+    //                     'charge_payment_mode'    => 'Razorpay',
+    //                     'charge_collected_at'    => date('Y-m-d H:i:s'),
+    //                     'charge_collected_by'    => $this->customlib->getStaffID(),
+    //                 ));
+    //             } elseif (!$is_charge && (empty($current->billing_status) || $current->billing_status !== 'paid')) {
+    //                 $this->patientflow_model->update_visit($visit_id, array(
+    //                     'billing_status'              => 'paid',
+    //                     'payment_mode'                => 'Razorpay',
+    //                     'cash_received'               => 1,
+    //                     'billing_status_updated_at'   => date('Y-m-d H:i:s'),
+    //                     'billing_status_updated_by'   => $this->customlib->getStaffID(),
+    //                 ));
+    //             }
+    //         }
+    //         echo json_encode(array('status' => true, 'paid' => true, 'message' => 'Payment verified.', 'debug' => 'payment_verified', 'qr_code_id' => $qr_code_id));
+    //     } else {
+    //         echo json_encode(array('status' => true, 'paid' => false, 'message' => 'Payment not received yet.', 'debug' => 'payment_not_received', 'qr_code_id' => $qr_code_id, 'items_count' => count($items)));
+    //     }
+    // }
+
+    public function verify_qr_payment($visit_id = 0)
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_view')) {
+            echo json_encode(array('status' => false, 'message' => 'Permission denied', 'debug' => 'rbac_check_failed'));
+            return;
+        }
+
+        $visit_id = intval($visit_id);
+        if (!$visit_id) {
+            echo json_encode(array('status' => false, 'message' => 'Invalid visit.', 'debug' => 'invalid_visit_id'));
+            return;
+        }
+
+        $payment_type = strtolower(trim((string) $this->input->get('type', true)));
+        $is_charge    = ($payment_type === 'charge');
+
+        $visit = $this->patientflow_model->get_visit($visit_id);
+        if (!$visit) {
+            echo json_encode(array('status' => false, 'message' => 'Visit not found.', 'debug' => 'visit_not_found'));
+            return;
+        }
+
+        $qr_code_id = !empty($visit->razorpay_qr_code_id) ? trim($visit->razorpay_qr_code_id) : '';
+        if (empty($qr_code_id)) {
+            echo json_encode(array('status' => false, 'message' => 'No QR code found for this visit.', 'debug' => 'no_qr_code_id', 'visit_id' => $visit_id));
+            return;
+        }
+
+        // Already paid: nothing to do.
+        if ($is_charge) {
+            if ((string) $visit->charge_status === 'paid') {
+                echo json_encode(array('status' => true, 'paid' => true, 'message' => 'Charge already collected.', 'debug' => 'already_paid_charge'));
+                return;
+            }
+        } else {
+            if (!empty($visit->billing_status) && $visit->billing_status === 'paid') {
+                echo json_encode(array('status' => true, 'paid' => true, 'message' => 'Already paid.', 'debug' => 'already_paid_billing'));
+                return;
+            }
+        }
+
+        $active_method = $this->paymentsetting_model->getActiveMethod();
+        $key_id     = !empty($active_method->api_publishable_key) ? trim($active_method->api_publishable_key) : '';
+        $key_secret = !empty($active_method->api_secret_key) ? trim($active_method->api_secret_key) : '';
+        $this->load->library('razorpay_qr_lib', array('key_id' => $key_id, 'key_secret' => $key_secret));
+
+        // GET /v1/payments/qr_codes/:qr_id/payments
+        $result = $this->razorpay_qr_lib->fetch_qr_payments($qr_code_id, array('count' => 20));
+        // echo '<pre>'; print_r($result); echo '</pre>'; die(); // Debug output
+        if (!$result['success']) {
+            log_message('error', 'QR verify failed visit=' . $visit_id . ' qr=' . $qr_code_id . ' err=' . $result['error']);
+            echo json_encode(array(
+                'status'     => false,
+                'paid'       => false,
+                'message'    => $result['error'],
+                'debug'      => 'razorpay_fetch_failed',
+                'qr_code_id' => $qr_code_id,
+                'http_code'  => isset($result['http_code']) ? $result['http_code'] : null,
+            ));
+            return;
+        }
+
+        $items = (!empty($result['data']['items']) && is_array($result['data']['items'])) ? $result['data']['items'] : array();
+
+        $paid                = false;
+        $razorpay_payment_id = '';
+        $payment_statuses    = array();
+
+        foreach ($items as $p) {
+            $p_status = !empty($p['status']) ? (string) $p['status'] : '';
+            $payment_statuses[] = $p_status;
+
+            // 'captured' means the money has been received.
+            if ($p_status === 'captured') {
+                $paid                = true;
+                $razorpay_payment_id = !empty($p['id']) ? (string) $p['id'] : '';
+                break;
+            }
+        }
+
+        // Temporary debug; remove once everything works.
+        log_message('error', 'QR verify visit=' . $visit_id . ' qr=' . $qr_code_id . ' items=' . count($items) . ' statuses=' . implode(',', $payment_statuses));
+
+        if ($paid) {
+            // Mark the visit as paid (duplicate-safe).
+            $current = $this->patientflow_model->get_visit($visit_id);
+            if ($current) {
+                if ($is_charge && (string) $current->charge_status !== 'paid') {
+                    $this->patientflow_model->update_visit($visit_id, array(
+                        'charge_status'       => 'paid',
+                        'charge_payment_mode' => 'Razorpay',
+                        'charge_collected_at' => date('Y-m-d H:i:s'),
+                        'charge_collected_by' => $this->customlib->getStaffID(),
+                    ));
+                } elseif (!$is_charge && (empty($current->billing_status) || $current->billing_status !== 'paid')) {
+                    $this->patientflow_model->update_visit($visit_id, array(
+                        'billing_status'            => 'paid',
+                        'payment_mode'              => 'Razorpay',
+                        'cash_received'             => 1,
+                        'billing_status_updated_at' => date('Y-m-d H:i:s'),
+                        'billing_status_updated_by' => $this->customlib->getStaffID(),
+                    ));
+                }
+            }
+            echo json_encode(array(
+                'status'              => true,
+                'paid'                => true,
+                'message'             => 'Payment verified.',
+                'debug'               => 'payment_verified',
+                'qr_code_id'          => $qr_code_id,
+                'razorpay_payment_id' => $razorpay_payment_id,
+            ));
+        } else {
+            echo json_encode(array(
+                'status'           => true,
+                'paid'             => false,
+                'message'          => 'Payment not received yet.',
+                'debug'            => 'payment_not_received',
+                'qr_code_id'       => $qr_code_id,
+                'items_count'      => count($items),
+                'payment_statuses' => $payment_statuses,
+            ));
+        }
     }
 
     /**
@@ -2221,6 +2644,390 @@ class Patientflow extends Admin_Controller
     }
 
     /**
+     * AJAX: Collect patient charge for a visit (Cash / Online / Razorpay).
+     * Guard: staff owning the visit's current level with can_collect_charge
+     * flag, or superadmin.
+     */
+    public function collect_charge($visit_id = 0)
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_view')) {
+            echo json_encode(['status' => false, 'message' => 'Permission denied']);
+            return;
+        }
+
+        $visit_id = intval($visit_id);
+        if (!$visit_id) {
+            echo json_encode(['status' => false, 'message' => 'Invalid visit.']);
+            return;
+        }
+
+        $ctx   = $this->pf_context();
+        $visit = $this->patientflow_model->get_visit($visit_id);
+        if (!$visit) {
+            echo json_encode(['status' => false, 'message' => 'Visit not found.']);
+            return;
+        }
+
+        // Charge-collection permission: superadmin, or role owning the
+        // visit's current level with can_collect_charge flag.
+        $is_collector = $ctx['is_superadmin'];
+        if (!$is_collector) {
+            $owns_level = false;
+            foreach ($ctx['my_levels'] as $ml) {
+                if ((int) $ml->id === (int) $visit->current_level_id) {
+                    $owns_level = true;
+                    break;
+                }
+            }
+            $is_collector = $owns_level && !empty($visit->level_can_collect_charge);
+        }
+        if (!$is_collector) {
+            echo json_encode(['status' => false, 'message' => 'You are not allowed to collect charges for this visit.']);
+            return;
+        }
+
+        $action   = strtolower(trim((string) $this->input->post('action', true)));
+        $mode     = strtolower(trim((string) $this->input->post('payment_mode', true)));
+        $valid_modes = array('cash', 'online', 'razorpay');
+        if (!in_array($mode, $valid_modes, true)) {
+            echo json_encode(['status' => false, 'message' => 'Invalid payment mode.']);
+            return;
+        }
+        $mode = ucfirst($mode);
+
+        $role_id = null;
+        $role_json = $this->customlib->getStaffRole();
+        if ($role_json) {
+            $role_data = json_decode($role_json, true);
+            $role_id = isset($role_data['id']) ? $role_data['id'] : null;
+        }
+
+        $staff_id = $this->customlib->getStaffID();
+
+        // --- Generate charge reference (cash payment) ---
+        if ($action === 'generate_reference' && $mode === 'Cash') {
+            if (!empty($visit->charge_reference)) {
+                echo json_encode(['status' => false, 'message' => 'Charge reference already exists.']);
+                return;
+            }
+            $reference = $this->patientflow_model->generate_charge_reference($visit_id);
+            if (!$reference) {
+                echo json_encode(['status' => false, 'message' => 'Failed to generate charge reference.']);
+                return;
+            }
+            $result = $this->patientflow_model->set_charge_status(
+                $visit_id, 'pending', 'Cash', $staff_id, $role_id,
+                ['charge_reference' => $reference]
+            );
+            echo json_encode(array_merge($result, ['charge_reference' => $reference]));
+            return;
+        }
+
+        // --- Mark charge as paid (reference already exists, no new ref) ---
+        if ($action === 'mark_paid') {
+            if (empty($visit->charge_reference)) {
+                echo json_encode(['status' => false, 'message' => 'No charge reference to mark paid.']);
+                return;
+            }
+            $result = $this->patientflow_model->set_charge_status(
+                $visit_id, 'paid', $mode, $staff_id, $role_id
+            );
+            // Mark the programme bill invoice as paid if linked to this visit.
+            if (!empty($visit->invoice_no) && $this->db->table_exists('patient_flow_fee_invoice')) {
+                $this->db->where('invoice_no', $visit->invoice_no)
+                    ->where('invoice_type', 'PROGRAMME')
+                    ->update('patient_flow_fee_invoice', array('status' => 'PAID'));
+            }
+            echo json_encode($result);
+            return;
+        }
+
+        // --- Legacy: collect charge (cash generates reference) ---
+        if ((string) $visit->charge_status === 'paid') {
+            echo json_encode(['status' => false, 'message' => 'Charge already collected.']);
+            return;
+        }
+
+        if ($mode === 'Cash') {
+            $reference = $this->patientflow_model->generate_charge_reference($visit_id);
+            if (!$reference) {
+                echo json_encode(['status' => false, 'message' => 'Failed to generate charge reference.']);
+                return;
+            }
+            $result = $this->patientflow_model->set_charge_status(
+                $visit_id, 'pending', 'Cash', $staff_id, $role_id,
+                ['charge_reference' => $reference]
+            );
+            echo json_encode(array_merge($result, ['charge_reference' => $reference]));
+        } else {
+            $result = $this->patientflow_model->set_charge_status(
+                $visit_id, 'paid', $mode, $staff_id, $role_id
+            );
+            // Mark the programme bill invoice as paid if linked to this visit.
+            if (!empty($visit->invoice_no) && $this->db->table_exists('patient_flow_fee_invoice')) {
+                $this->db->where('invoice_no', $visit->invoice_no)
+                    ->where('invoice_type', 'PROGRAMME')
+                    ->update('patient_flow_fee_invoice', array('status' => 'PAID'));
+            }
+            echo json_encode($result);
+        }
+    }
+
+    /**
+     * Razorpay callback for patient charge collection.
+     */
+    public function charge_gateway_callback()
+    {
+        $transactionid = $_POST['razorpay_payment_id'];
+        $payment_data  = $this->session->userdata('charge_payment_data');
+
+        if (empty($payment_data) || $payment_data['payment_for'] !== 'patientflow_charge') {
+            echo json_encode(array('insert_id' => 0, 'error' => 'Invalid charge payment session.'));
+            return;
+        }
+
+        $visit_id = (int) $payment_data['visit_id'];
+        $visit = $this->patientflow_model->get_visit($visit_id);
+        if (!$visit) {
+            echo json_encode(array('status' => false, 'message' => 'Visit not found.'));
+            return;
+        }
+
+        if ((string) $visit->charge_status === 'paid') {
+            echo json_encode(array('status' => true, 'message' => 'Charge already collected.'));
+            return;
+        }
+
+        $this->load->model('payment_model');
+
+        $save_record = array(
+            "processing_charge_type"    => $payment_data["charge_type"],
+            "gateway_processing_charge" => $payment_data["gateway_processing_charge"],
+            'case_reference_id'         => $payment_data["case_reference_id"],
+            'type'                      => "charge",
+            'amount'                    => $payment_data['deposit_amount'],
+            'payment_mode'              => 'Online',
+            'payment_date'              => date('Y-m-d H:i:s'),
+            'note'                      => "Online charge through Razorpay TXN ID: " . $transactionid,
+            'patient_id'                => !empty($payment_data['patient_id']) ? $payment_data['patient_id'] : 0,
+        );
+        $save_record["visit_id"] = $visit_id;
+
+        $insert_id = $this->payment_model->insertOnlinePaymentInTransactions($save_record);
+
+        // Mark the charge as collected (duplicate-safe).
+        $role_id = null;
+        $role_json = $this->customlib->getStaffRole();
+        if ($role_json) {
+            $role_data = json_decode($role_json, true);
+            $role_id = isset($role_data['id']) ? $role_data['id'] : null;
+        }
+        $this->patientflow_model->set_charge_status(
+            $visit_id,
+            'paid',
+            'Online',
+            $this->customlib->getStaffID(),
+            $role_id
+        );
+
+        // Mark the programme bill invoice as paid if linked to this visit.
+        $visit = $this->patientflow_model->get_visit($visit_id);
+        if (!empty($visit->invoice_no) && $this->db->table_exists('patient_flow_fee_invoice')) {
+            $this->db->where('invoice_no', $visit->invoice_no)
+                ->where('invoice_type', 'PROGRAMME')
+                ->update('patient_flow_fee_invoice', array('status' => 'PAID'));
+        }
+
+        echo json_encode(array('status' => true, 'insert_id' => $insert_id));
+    }
+
+    /**
+     * Front-end charge collection page: loads when the "Collect Charge" button
+     * is clicked from the board. Renders a payment view for the patient's
+     * charge amount only (Cash / Online / Razorpay), without any billing
+     * reference.
+     */
+    public function charge_pay($visit_id = 0)
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_view')) {
+            access_denied();
+            return;
+        }
+
+        $visit_id = intval($visit_id);
+        if (!$visit_id) {
+            $this->session->set_flashdata('error_msg', 'Invalid visit.');
+            redirect('admin/patientflow');
+            return;
+        }
+
+        $visit = $this->patientflow_model->get_visit($visit_id);
+        if (!$visit) {
+            $this->session->set_flashdata('error_msg', 'Visit not found.');
+            redirect('admin/patientflow');
+        }
+
+        // Duplicate collection prevention: do not open the charge page for
+        // an already-paid visit charge.
+        if (!empty($visit->charge_status) && $visit->charge_status === 'paid') {
+            $this->session->set_flashdata('info_msg', 'Charge has already been collected for this visit.');
+            redirect('admin/patientflow');
+        }
+
+        $charge_amount = (float) ($visit->charge_amount ?: 0);
+        if ($charge_amount <= 0) {
+            $this->session->set_flashdata('error_msg', 'No charge amount due for this visit.');
+            redirect('admin/patientflow');
+        }
+
+        $this->load->model('patient_model');
+
+        $data['visit']            = $visit;
+        $data['patient']          = (array) $visit;
+        $data['charge_amount']    = $charge_amount;
+        $data['currency_symbol']  = $this->customlib->getHospitalCurrencyFormat();
+        $data['patient_name']     = $visit->patient_name;
+        $data['visit_no']         = $visit->visit_no;
+        $data['payment_mode']     = $this->config->item('payment_mode');
+        $data['setting']          = $this->setting_model->get();
+
+        // If Razorpay is the active payment gateway, store the charge payment
+        // session and redirect to Razorpay checkout.
+        $active_method = $this->paymentsetting_model->getActiveMethod();
+        $qr_failed     = $this->input->get('qr_failed', true);
+        if (!empty($active_method) && $active_method->payment_type === 'razorpay' && empty($qr_failed)) {
+            $charge_type   = !empty($active_method->charge_type) ? $active_method->charge_type : '';
+            $charge_value  = !empty($active_method->charge_value) ? (float) $active_method->charge_value : 0;
+            $gateway_processing_charge = 0;
+            if ($charge_type === 'percentage') {
+                $gateway_processing_charge = (($charge_amount * $charge_value) / 100);
+            } elseif ($charge_type === 'fix') {
+                $gateway_processing_charge = $charge_value;
+            }
+            $charge_payment_data = array(
+                'payment_for'                => 'patientflow_charge',
+                'deposit_amount'             => $charge_amount,
+                'visit_id'                   => (int) $visit->id,
+                'case_reference_id'          => 0,
+                'charge_type'                => $charge_type,
+                'gateway_processing_charge'  => $gateway_processing_charge,
+                'key_id'                     => !empty($active_method->api_publishable_key) ? $active_method->api_publishable_key : '',
+                'key_secret'                 => !empty($active_method->api_secret_key) ? $active_method->api_secret_key : '',
+            );
+            // echo '<pre>'; print_r($charge_payment_data); echo '</pre>'; die();
+            $this->session->set_userdata('charge_payment_data', $charge_payment_data);
+            redirect(base_url('admin/patientflow/charge_gateway'));
+        }
+
+        $this->load->view('admin/patientflow/charge_pay', $data);
+    }
+
+    /**
+     * Razorpay gateway entry point for charge collection.
+     * Redirects to Razorpay checkout for the charge amount.
+     */
+    public function charge_gateway()
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_view')) {
+            access_denied();
+            return;
+        }
+
+        $charge_payment_data = $this->session->userdata('charge_payment_data');
+        if (empty($charge_payment_data) || $charge_payment_data['payment_for'] !== 'patientflow_charge') {
+            $this->session->set_flashdata('error_msg', 'Invalid charge payment session.');
+            redirect('admin/patientflow');
+            return;
+        }
+
+        $visit_id = (int) ($charge_payment_data['visit_id'] ?? 0);
+        $visit    = $this->patientflow_model->get_visit($visit_id);
+        if (!$visit) {
+            $this->session->set_flashdata('error_msg', 'Visit not found.');
+            redirect('admin/patientflow');
+            return;
+        }
+
+        if ((string) $visit->charge_status === 'paid') {
+            $this->session->set_flashdata('info_msg', 'Charge has already been collected for this visit.');
+            redirect('admin/patientflow');
+        }
+
+        $charge_amount = (float) ($charge_payment_data['deposit_amount'] ?? 0);
+        if ($charge_amount <= 0) {
+            $this->session->set_flashdata('error_msg', 'No charge amount due.');
+            redirect('admin/patientflow');
+            return;
+        }
+
+        $active_method = $this->paymentsetting_model->getActiveMethod();
+        if (empty($active_method) || $active_method->payment_type !== 'razorpay') {
+            $this->session->set_flashdata('info_msg', 'Razorpay is not the active payment gateway.');
+            redirect('admin/patientflow');
+            return;
+        }
+
+        $key_id   = !empty($active_method->api_publishable_key) ? $active_method->api_publishable_key : '';
+        $key_secret = !empty($active_method->api_secret_key) ? $active_method->api_secret_key : '';
+        $this->load->library('razorpay_qr_lib', array('key_id' => $key_id, 'key_secret' => $key_secret));
+
+        $customer = array(
+            'name'    => !empty($visit->patient_name) ? $visit->patient_name : 'Patient',
+            'contact' => !empty($visit->mobileno) ? $visit->mobileno : '',
+            'email'   => !empty($visit->email) ? $visit->email : '',
+        );
+        $notes = array(
+            'visit_id'    => (int) $visit->id,
+            'visit_no'    => $visit->visit_no,
+            'patient_name'=> $visit->patient_name,
+            'payment_for' => 'patientflow_charge',
+        );
+
+        $qr_name = 'Charge — ' . $visit->visit_no;
+        $result = $this->razorpay_qr_lib->create_qr(array(
+            'amount'       => $charge_amount,
+            'name'         => $qr_name,
+            'description'  => 'Charge collection — ' . $qr_name,
+            'customer'     => $customer,
+            'notes'        => $notes,
+        ));
+
+        // echo '<pre>'; print_r($result); echo '</pre>'; die();
+        
+        if (!$result['success']) {
+            $this->session->set_flashdata('error_msg', 'Failed to generate QR code: ' . $result['error']);
+            redirect('admin/patientflow/charge_pay/' . $visit_id . '?qr_failed=1');
+            return;
+        }
+
+        // Store the Razorpay QR code id for later verification.
+        $this->patientflow_model->update_visit((int) $visit->id, array(
+            'razorpay_qr_code_id' => $result['data']['id'],
+        ));
+
+        $setting = !empty($this->setting_model->get()[0]) ? $this->setting_model->get()[0] : array();
+        $currency_symbol = !empty($setting['currency_symbol']) ? $setting['currency_symbol'] : $this->customlib->getHospitalCurrencyFormat();
+
+        $data['visit']               = $visit;
+        $data['visit_id']            = (int) $visit->id;
+        $data['patient_name']        = $visit->patient_name;
+        $data['visit_no']            = $visit->visit_no;
+        $data['total_amount']        = $charge_amount;
+        $data['currency_symbol']     = $currency_symbol;
+        $data['qr_code_id']          = $result['data']['id'];
+        $data['qr_code_image']       = $result['data']['qr_code'];
+        $data['qr_short_url']        = $result['data']['short_url'];
+        $data['fallback_pay_url']    = base_url('admin/patientflow/charge_pay/' . $visit_id);
+        $data['verify_url']          = base_url('admin/patientflow/verify_qr_payment/' . (int) $visit->id . '?type=charge');
+        $data['payment_type']        = 'charge';
+        $data['setting']             = $setting;
+
+        $this->load->view('layout/header', $data);
+        $this->load->view('admin/patientflow/qr_payment', $data);
+        $this->load->view('layout/footer', $data);
+    }
+
+    /**
      * Full-page view: the ordered chain of levels + role hierarchy editor.
      */
     // ============================================================
@@ -2317,6 +3124,7 @@ class Patientflow extends Admin_Controller
             'current_level_id'      => $first_level->id,
             'level_started_at'      => date('Y-m-d H:i:s'),
             'amount'                => $amount,
+            'charge_amount'         => $amount,
             'payment_status'        => 'pending',
             'created_by'            => $this->customlib->getStaffID(),
         ));
@@ -2457,6 +3265,7 @@ class Patientflow extends Admin_Controller
                 'current_level_id'      => $first_level->id,
                 'level_started_at'      => date('Y-m-d H:i:s'),
                 'amount'                => 0,
+                'charge_amount'         => 0,
                 'payment_status'        => 'pending',
                 'created_by'            => $this->customlib->getStaffID(),
             ));
@@ -2568,6 +3377,9 @@ class Patientflow extends Admin_Controller
         $print_vial = $this->input->post('print_vial');
         $generate_bill = $this->input->post('generate_bill');
         $can_generate_pharmacy_bill = $this->input->post('can_generate_pharmacy_bill');
+        $show_patient_history = $this->input->post('show_patient_history');
+        $can_collect_charge = $this->input->post('can_collect_charge');
+        $can_medicine_approval = $this->input->post('can_medicine_approval');
 
         $this->form_validation->set_rules('title', $this->lang->line('title'), 'trim|required|max_length[120]');
         $this->form_validation->set_rules('code', $this->lang->line('code'), 'trim|required|max_length[20]');
@@ -2617,7 +3429,10 @@ class Patientflow extends Admin_Controller
             'print_vial' => $print_vial ? 1 : 0,
             'generate_bill' => $generate_bill ? 1 : 0,
             'can_generate_pharmacy_bill' => $can_generate_pharmacy_bill ? 1 : 0,
-            'is_active'    => 1,
+            'show_patient_history' => $show_patient_history ? 1 : 0,
+            'can_collect_charge'   => $can_collect_charge ? 1 : 0,
+            'can_medicine_approval' => $can_medicine_approval ? 1 : 0,
+            'is_active'            => 1,
         );
 
         if ($id) {
@@ -2678,12 +3493,30 @@ class Patientflow extends Admin_Controller
             access_denied();
         }
 
-        // Get visit with all details using the new method
         $visit = $this->patientflow_model->get_visit_full_details($id);
-        
+
         if (!$visit) {
             set_alert('danger', $this->lang->line('record_not_found'));
             redirect('admin/patientflow');
+        }
+
+        $data = $this->_patientflowViewData($id);
+        $data['title'] = 'Patient Flow Details';
+
+        $this->load->view('layout/header', $data);
+        $this->load->view('admin/patientflow/view', $data);
+        $this->load->view('layout/footer');
+    }
+
+    /**
+     * Build the patient flow view data array for a visit id
+     * @return array|null
+     */
+    private function _patientflowViewData($visitId)
+    {
+        $visit = $this->patientflow_model->get_visit_full_details($visitId);
+        if (!$visit) {
+            return null;
         }
 
         // Get patient's visit history
@@ -2698,20 +3531,19 @@ class Patientflow extends Admin_Controller
             $this->db->join('staff s', 's.id = vd.cons_doctor', 'left');
             $this->db->where('od.id', (int) $visit->opd_id);
             $opd_details = $this->db->get()->row();
-            
+
             if ($opd_details) {
                 // OPD charges — the amount saved on patient_charges (post
                 // discount/tax) for this single linked OPD.
-
-                $opd_details->charges          = $this->charge_model->getopdCharges($visit->opd_id);
-                $opd_details->net_amount       = $this->patientflow_model->get_opd_net_amount($visit->opd_id);
-                $opd_details->currency_symbol  = $this->customlib->getHospitalCurrencyFormat();
+                $opd_details->charges = $this->charge_model->getopdCharges($visit->opd_id);
+                $opd_details->net_amount = $this->patientflow_model->get_opd_net_amount($visit->opd_id);
+                $opd_details->currency_symbol = $this->customlib->getHospitalCurrencyFormat();
             }
         }
 
         // Get flow logs
-        $logs = $this->patientflow_model->get_logs_by_visit_ids(array($id));
-        $visit_logs = isset($logs[$id]) ? $logs[$id] : array();
+        $logs = $this->patientflow_model->get_logs_by_visit_ids(array($visitId));
+        $visit_logs = isset($logs[$visitId]) ? $logs[$visitId] : array();
 
         // Get billing statuses
         $billing_statuses = $this->patientflow_model->billing_statuses();
@@ -2722,24 +3554,78 @@ class Patientflow extends Admin_Controller
         // Level-flag permissions for the detail view.
         $view_ctx = $this->pf_context();
 
-        $data = array(
-            'title' => 'Patient Flow Details',
+        return array(
             'visit' => $visit,
             'history' => $patient_history,
             'opd_details' => $opd_details,
             'logs' => $visit_logs,
             'levels' => $levels,
             'billing_statuses' => $billing_statuses,
-            'can_forward' => $this->patientflow_model->can_forward($id, $this->session->userdata('role_ids')),
-            'can_backward' => $this->patientflow_model->can_backward($id, $this->session->userdata('role_ids')),
-            'can_approve' => $this->patientflow_model->can_approve_visit($id, $this->session->userdata('role_ids')),
+            'can_forward' => $this->patientflow_model->can_forward($visitId, $this->session->userdata('role_ids')),
+            'can_backward' => $this->patientflow_model->can_backward($visitId, $this->session->userdata('role_ids')),
+            'can_approve' => $this->patientflow_model->can_approve_visit($visitId, $this->session->userdata('role_ids')),
             'can_manage_billing' => $this->pf_has_level_flag($view_ctx, 'can_generate_billing_ref'),
             'can_print_billing' => $this->pf_has_level_flag($view_ctx, 'can_print_billing'),
         );
+    }
 
-        $this->load->view('layout/header', $data);
-        $this->load->view('admin/patientflow/view', $data);
-        $this->load->view('layout/footer');
+    /**
+     * AJAX: render patient flow view page content (without header/footer) for a modal
+     * @param int $id - patient_flow_visits.id
+     */
+    public function viewmodal($id)
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_view')) {
+            echo $this->lang->line('access_denied');
+            return;
+        }
+
+        $data = $this->_patientflowViewData($id);
+        if ($data === null) {
+            echo '<div class="text-danger text-center p-4">' . $this->lang->line('record_not_found') . '</div>';
+            return;
+        }
+        $data['title'] = 'Patient Flow Details';
+
+        echo $this->load->view('admin/patientflow/view', $data, TRUE);
+    }
+
+    /**
+     * AJAX: open patient flow modal content for a given patient id.
+     * Finds the patient's patient flow visit (by patient_flow_visits.patient_id)
+     * and returns the view page content.
+     */
+    public function patientflowbypatient($patient_id = 0)
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_view')) {
+            echo '<div class="text-danger text-center p-4">' . $this->lang->line('access_denied') . '</div>';
+            return;
+        }
+
+        $patient_id = (int) $patient_id;
+        if (!$patient_id) {
+            echo '<div class="text-danger text-center p-4">Invalid patient id</div>';
+            return;
+        }
+
+        $visit = $this->patientflow_model->find_active_visit_by_patient($patient_id);
+        if (empty($visit)) {
+            $visits = $this->patientflow_model->get_patient_visits($patient_id);
+            $visit = !empty($visits) ? $visits[0] : null;
+        }
+        if (empty($visit)) {
+            echo '<div class="text-danger text-center p-4">' . $this->lang->line('record_not_found') . '</div>';
+            return;
+        }
+
+        $data = $this->_patientflowViewData($visit->id);
+        if ($data === null) {
+            echo '<div class="text-danger text-center p-4">' . $this->lang->line('record_not_found') . '</div>';
+            return;
+        }
+        $data['title'] = 'Patient Flow Details';
+
+        echo $this->load->view('admin/patientflow/view', $data, TRUE);
     }
 
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -2905,6 +3791,86 @@ class Patientflow extends Admin_Controller
 
         $this->session->set_flashdata('success_msg', 'Visit status updated to "' . ucfirst($status) . '".');
         redirect('admin/patientflow');
+    }
+
+    /**
+     * AJAX: Pharmacy Dispatch.
+     * Marks a paid programme-bill visit as completed and closes its token so
+     * the number is free for the next patient.
+     */
+    public function dispatch_pharmacy($visit_id = 0)
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_edit')) {
+            echo json_encode(['status' => false, 'message' => 'Permission denied']);
+            return;
+        }
+
+        $visit_id = intval($visit_id);
+        if (!$visit_id) {
+            echo json_encode(['status' => false, 'message' => 'Invalid visit.']);
+            return;
+        }
+
+        $ctx = $this->pf_context();
+        $visit = $this->patientflow_model->get_visit($visit_id);
+        if (!$visit) {
+            echo json_encode(['status' => false, 'message' => 'Visit not found.']);
+            return;
+        }
+
+        $owned = $ctx['is_superadmin'];
+        if (!$owned) {
+            foreach ($ctx['my_levels'] as $ml) {
+                if ((int) $ml->id === (int) $visit->current_level_id) { $owned = true; break; }
+            }
+        }
+        if (!$owned) {
+            echo json_encode(['status' => false, 'message' => 'You are not allowed to dispatch this visit.']);
+            return;
+        }
+        if (!$ctx['is_superadmin'] && empty($visit->level_can_change_status)) {
+            echo json_encode(['status' => false, 'message' => 'Status change is not allowed at this level.']);
+            return;
+        }
+        if ((string) $visit->billing_status !== 'paid') {
+            echo json_encode(['status' => false, 'message' => 'Programme bill is not paid yet.']);
+            return;
+        }
+        if ((string) $visit->status === 'completed') {
+            echo json_encode(['status' => false, 'message' => 'Visit is already completed.']);
+            return;
+        }
+
+        $this->db->where('id', $visit_id);
+        $this->db->update('patient_flow_visits', array(
+            'status'         => 'completed',
+            'completed_at'   => date('Y-m-d H:i:s'),
+            'completed_by'   => $this->customlib->getStaffID(),
+        ));
+
+        // Close the token so the number is free for the next patient.
+        if (!empty($visit->token_no)
+            && !in_array($visit->token_status, array('CLOSED', 'NO_SHOW', 'SKIPPED'), true)) {
+            $this->patientflow_model->set_token_status(
+                $visit_id,
+                'CLOSED',
+                $this->customlib->getStaffID(),
+                null,
+                'Pharmacy dispatch'
+            );
+        }
+
+        $this->patientflow_model->add_log(array(
+            'visit_id'      => $visit_id,
+            'from_level_id' => $visit->current_level_id,
+            'to_level_id'   => $visit->current_level_id,
+            'action'        => 'pharmacy_dispatched',
+            'remarks'       => 'Visit completed via pharmacy dispatch',
+            'acted_by'      => $this->customlib->getStaffID(),
+            'acted_role_id' => $ctx['is_superadmin'] ? null : (isset($ctx['role_ids'][0]) ? $ctx['role_ids'][0] : null),
+        ));
+
+        echo json_encode(['status' => true, 'message' => 'Pharmacy dispatched. Visit completed and token closed.']);
     }
 
     /**
@@ -3144,6 +4110,44 @@ class Patientflow extends Admin_Controller
     }
 
     /**
+     * Patient History page: full visit history for a patient.
+     * Shows every visit (including completed) with level, case-taking details
+     * and prescribed medicines per visit.
+     */
+    public function patient_history($patient_id = 0)
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_view')) {
+            access_denied();
+            return;
+        }
+
+        $patient_id = intval($patient_id);
+        if (!$patient_id) {
+            $this->session->set_flashdata('error_msg', 'Invalid patient.');
+            redirect('admin/patientflow');
+            return;
+        }
+
+        $this->session->set_userdata('top_menu', 'patient_flow');
+        $this->session->set_userdata('sub_menu', 'patient_flow');
+
+        $patient = $this->db->where('id', $patient_id)->get('patients')->row();
+        if (!$patient) {
+            $this->session->set_flashdata('error_msg', 'Patient not found.');
+            redirect('admin/patientflow');
+            return;
+        }
+
+        $data['title']     = 'Patient History';
+        $data['patient']   = $patient;
+        $data['visits']    = $this->patientflow_model->get_patient_history($patient_id);
+
+        $this->load->view('layout/header', $data);
+        $this->load->view('admin/patientflow/patient_history', $data);
+        $this->load->view('layout/footer', $data);
+    }
+
+    /**
      * Save case-taking details for a visit (AJAX). Only allowed when the
      * acting staff owns the visit current level and that level has the
      * can_case_taking flag, or for superadmin.
@@ -3225,6 +4229,7 @@ foreach ($slots as $pfx => $label) {
         $opt_text = array(
             'ct_tissue_structure', 'ct_report_info', 'ct_secondary_concerns',
             'ct_additional_note', 'ct_previous_treatment', 'ct_programme_suggestion',
+            'ct_purpose', 'ct_indication',
         );
         foreach ($opt_text as $f) {
             $val = trim((string) $this->input->post($f, true));
@@ -3267,10 +4272,59 @@ foreach ($slots as $pfx => $label) {
             echo json_encode(array('status' => false, 'message' => 'You are not allowed to take a case at this level.'));
             return;
         }
+        // Broad area series (required; stored on the visit).
+        $broad_area_series = strtoupper(trim((string) $this->input->post('broad_area_series', true)));
+        $is_edit = (int) $this->input->post('is_edit', true);
+        if ($broad_area_series === '') {
+            echo json_encode(array('status' => false, 'message' => 'Please select a Broad Area Series.'));
+            return;
+        }
+
         $result = $this->patientflow_model->set_case_taking(
             $visit_id, $type, $description, $this->customlib->getStaffID(), $extra
         );
+
+        // Store the selected broad area series on the visit (add or edit).
+        $medicines_saved = 0;
+        $medicines_skipped = 0;
+        if ($result['status'] && $broad_area_series !== '') {
+            $this->db->where('id', $visit_id)
+                ->update('patient_flow_visits', array('broad_area_series' => $broad_area_series));
+            // Auto-save locked medicines only on the initial case taking save
+            // (is_edit === 0) to avoid duplicating prescriptions on edits.
+            if ($is_edit === 0) {
+                $auto = $this->patientflow_model->auto_save_locked_medicines(
+                    $visit_id, $this->customlib->getStaffID(), $broad_area_series
+                );
+                if (isset($auto['saved'])) {
+                    $medicines_saved = (int) $auto['saved'];
+                }
+                if (isset($auto['skipped'])) {
+                    $medicines_skipped = (int) $auto['skipped'];
+                }
+            }
+        }
+        if ($medicines_saved > 0 || $medicines_skipped > 0) {
+            $result['message'] .= ' ' . trim("$medicines_saved locked medicine(s) auto-prescribed, $medicines_skipped skipped.");
+        }
+        $result['medicines_saved'] = $medicines_saved;
+        $result['medicines_skipped'] = $medicines_skipped;
         echo json_encode($result);
+    }
+
+    public function get_medicine_master_unique_values()
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_add')) {
+            echo json_encode(array('status' => false, 'message' => 'Access denied.'));
+            return;
+        }
+        $field = trim((string) $this->input->post('field', true));
+        $values = $this->patientflow_model->get_medicine_master_unique_values($field);
+        echo json_encode(array(
+            'status' => true,
+            'field'  => $field,
+            'values' => $values,
+        ));
     }
 
     public function get_medicines_for_visit()
@@ -3307,6 +4361,21 @@ foreach ($slots as $pfx => $label) {
             $visit_id, $gender, $primary_system, $body_build, $face_shape, $nose_type
         );
         echo json_encode(array('status' => true, 'data' => $result));
+    }
+
+    public function get_visit_medicines_json()
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_view')) {
+            echo json_encode(array('status' => false, 'message' => 'Access denied.'));
+            return;
+        }
+        $visit_id = intval($this->input->post('visit_id', true));
+        if (!$visit_id) {
+            echo json_encode(array('status' => false, 'message' => 'Visit is required.'));
+            return;
+        }
+        $medicines = $this->patientflow_model->get_visit_medicines($visit_id);
+        echo json_encode(array('status' => true, 'medicines' => $medicines));
     }
 
     public function get_medicines_by_series()
@@ -3386,12 +4455,14 @@ foreach ($slots as $pfx => $label) {
         $visit_id           = intval($this->input->post('visit_id', true));
         $broad_area_series  = trim((string) $this->input->post('broad_area_series', true));
         $medicines          = json_decode((string) $this->input->post('medicines', true), true);
+        $staff_id           = $this->customlib->getStaffID();
+        $updated_by         = intval($this->input->post('updated_by', true)) ?: $staff_id;
         if (!$visit_id || !is_array($medicines) || empty($medicines)) {
             echo json_encode(array('status' => false, 'message' => 'Visit and medicines are required.'));
             return;
         }
         $result = $this->patientflow_model->save_prescriptions_bulk(
-            $visit_id, $medicines, $this->customlib->getStaffID(), $broad_area_series
+            $visit_id, $medicines, $staff_id, $broad_area_series, $updated_by
         );
         echo json_encode($result);
     }
@@ -3433,6 +4504,45 @@ foreach ($slots as $pfx => $label) {
         );
 
         $this->load->view('admin/patientflow/print_vial_labels', $data);
+    }
+
+    /**
+     * Print medicine instructions for a visit — opens a print-friendly page
+     * listing all prescribed medicines with dose, route, timing, frequency
+     * and duration instructions (English + Hindi where available).
+     */
+    public function print_medicine_instructions($visit_id = 0)
+    {
+        if (!$this->rbac->hasPrivilege('patient_flow', 'can_view')) {
+            access_denied();
+            return;
+        }
+
+        $visit_id = intval($visit_id);
+        if ($visit_id <= 0) {
+            redirect('admin/patientflow');
+        }
+
+        $visit = $this->patientflow_model->get_visit($visit_id);
+        if (!$visit) {
+            $this->session->set_flashdata('error_msg', 'Visit not found.');
+            redirect('admin/patientflow');
+            return;
+        }
+
+        $this->load->model('setting_model');
+
+        $medicines = $this->patientflow_model->get_visit_medicines($visit_id);
+
+        $setting       = !empty($this->setting_model->get()[0]) ? $this->setting_model->get()[0] : array();
+
+        $data = array(
+            'visit'     => $visit,
+            'medicines' => $medicines,
+            'setting'   => $setting,
+        );
+
+        $this->load->view('admin/patientflow/print_medicine_instructions', $data);
     }
 
     public function clinical_approve()
@@ -3774,7 +4884,7 @@ foreach ($slots as $pfx => $label) {
                 'subtotal'      => $amount,
                 'gst_total'     => 0,
                 'grand_total'   => $amount,
-                'status'        => 'PAID',
+                'status'        => 'PENDING',
                 'created_by'    => $staff_id,
             );
             $this->db->insert('patient_flow_fee_invoice', $invoice_payload);

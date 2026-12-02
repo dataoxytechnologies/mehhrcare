@@ -120,6 +120,16 @@ if (!function_exists('pf_ct_age_label')) {
     background: var(--surface-2, #f8fafc);
     }
 
+    /* View Case Taking modal: pin header & footer, scroll the body so
+       overflowing content never clips what sits beneath (e.g. the footer). */
+    #pfCaseViewModal .modal-content {
+    display:        flex;
+    flex-direction: column;
+    height:         100%;
+    min-height:     0;
+    overflow:       hidden;
+    }
+
     /* Column 4 of the case-taking form: patient's photo + personal info. */
     .pf-ct-patient-card { height: 100%; }
     .pf-ct-patient-head {
@@ -293,9 +303,13 @@ if (!function_exists('pf_ct_age_label')) {
 <th class="text-center"><?php echo $this->lang->line('current_level'); ?></th>
 <th class="text-center"><?php echo $this->lang->line('stage') ?: 'Stage'; ?></th>
 <th><?php echo $this->lang->line('payment'); ?></th>
+<th class="text-center"><?php echo $this->lang->line('charge_amount') ?: 'Charge Amount'; ?></th>
+<th class="text-center"><?php echo $this->lang->line('charge_status') ?: 'Charge Status'; ?></th>
+<!-- <th class="text-center"><?php echo $this->lang->line('charge_reference') ?: 'Charge Ref'; ?></th> -->
                     <th><?php echo $this->lang->line('programme_status') ?: 'Programme Status'; ?></th>
                     <th><?php echo $this->lang->line('programme_name') ?: 'Programme'; ?></th>
                     <th class="text-center"><?php echo $this->lang->line('approval_status') ?: 'Approval'; ?></th>
+                    <th class="text-center"><?php echo $this->lang->line('medicine_approval') ?: 'Medicine Approval'; ?></th>
                     <th><?php echo $this->lang->line('billing_reference') ?: 'Billing Ref'; ?></th>
                     <th class="text-center"><?php echo $this->lang->line('status') ?: 'Status'; ?></th>
                     <th class="text-end text-nowrap" style="min-width:181px !important;"><?php echo $this->lang->line('action'); ?></th>
@@ -422,7 +436,26 @@ if (!function_exists('pf_ct_age_label')) {
                                         $pf_mode_label = $pf_payment_mode !== '' ? ucfirst($pf_payment_mode) : ($this->lang->line('not_set') ?: 'Not Set');
                                         ?>
                                         <div class="mt-1"><span class="badge <?php echo $pf_mode_badge_class; ?>" title="<?php echo $this->lang->line('payment_mode') ?: 'Payment Mode'; ?>"><?php echo $pf_mode_label; ?></span></div>
-                                </td>
+
+                                        <?php
+                                        // Charge collection badge: amount + status for the patient charge.
+                                        $pf_charge_amount = (float) ($v->charge_amount ?: 0);
+                                        $pf_charge_status = !empty($v->charge_status) ? (string) $v->charge_status : 'pending';
+                                        $pf_charge_paid   = ($pf_charge_status === 'paid');
+                                        $pf_charge_class  = $pf_charge_paid ? 'bg-success-subtle text-success-emphasis' : 'bg-warning-subtle text-warning-emphasis';
+                                        $pf_charge_label  = $pf_charge_paid ? ($this->lang->line('charge_paid') ?: 'Charge Paid') : ($this->lang->line('charge_pending') ?: 'Charge Pending');
+                                        ?>
+                                    </td>
+                                    <td class="align-middle text-center">
+                                        <?php echo number_format($pf_charge_amount, 2); ?>
+                                    </td>
+                                    <td class="align-middle text-center">
+                                        <span class="badge <?php echo $pf_charge_class; ?>" title="<?php echo $this->lang->line('charge') ?: 'Charge'; ?>"><?php echo $pf_charge_label; ?></span>
+                                        <?php echo !empty($v->charge_reference) ? htmlspecialchars((string) $v->charge_reference) : ''; ?>
+                                    </td>
+                                    <!-- <td class="align-middle text-center">
+                                        <?php echo !empty($v->charge_reference) ? htmlspecialchars((string) $v->charge_reference) : '<span class="text-muted">—</span>'; ?>
+                                    </td> -->
                                 <td class="align-middle">
                                     <?php
                                     $pf_programme = !empty($v->programme_status) ? $v->programme_status : '';
@@ -456,6 +489,19 @@ if (!function_exists('pf_ct_age_label')) {
                                     <?php } else { ?>
                                         <span class="badge bg-secondary-subtle text-secondary-emphasis"><?php echo $this->lang->line('unapproved') ?: 'Unapproved'; ?></span>
                                     <?php } ?>
+                                </td>
+                                <td class="align-middle text-center">
+                                    <?php
+                                    $pf_med_approval = !empty($v->medicine_approval_status) ? $v->medicine_approval_status : 'pending';
+                                    $pf_med_badge_map = array(
+                                        'pending'  => 'bg-warning-subtle text-warning-emphasis',
+                                        'approved' => 'bg-success-subtle text-success-emphasis',
+                                        'rejected' => 'bg-danger-subtle text-danger-emphasis',
+                                    );
+                                    $pf_med_badge = isset($pf_med_badge_map[$pf_med_approval]) ? $pf_med_badge_map[$pf_med_approval] : $pf_med_badge_map['pending'];
+                                    $pf_med_label = $this->lang->line('medicine_approval_' . $pf_med_approval) ?: ucfirst($pf_med_approval);
+                                    ?>
+                                    <span class="badge <?php echo $pf_med_badge; ?>"><?php echo $pf_med_label; ?></span>
                                 </td>
                                     <?php
                                     // Ownership gate: only the role owning this visit's current
@@ -598,6 +644,16 @@ if (!function_exists('pf_ct_age_label')) {
                                         <i class="fa fa-check"></i> &nbsp;<?php echo $this->lang->line('approve'); ?>
                                     </a>
                                     <?php } ?>
+                                    <?php if ($pf_can_medicine_approval && $pf_owned && !empty($v->level_can_medicine_approval)) { ?>
+                                    <button type="button" class="btn btn-sm btn-outline-primary w-100 mb-1 pf-medicine-approval-btn"
+                                       data-visit="<?php echo (int) $v->id; ?>"
+                                       data-patient="<?php echo htmlspecialchars((string) $v->patient_name, ENT_QUOTES); ?>"
+                                       data-current-status="<?php echo htmlspecialchars((string) ($v->medicine_approval_status ?: 'pending')); ?>"
+                                       data-bs-toggle="tooltip"
+                                       title="<?php echo $this->lang->line('medicine_approval'); ?>">
+                                        <i class="fa fa-prescription-bottle"></i> &nbsp;<?php echo $this->lang->line('medicine_approval'); ?>
+                                    </button>
+                                    <?php } ?>
                                     <?php if (($v->level_code == 'L5') && $pf_owned) { ?>
                                     <!-- <a href="javascript:void(0)" class="btn btn-sm btn-primary w-100 mb-1"
                                        data-bs-toggle="tooltip"
@@ -649,9 +705,16 @@ if (!function_exists('pf_ct_age_label')) {
                                         class="btn btn-sm btn-outline-success w-100 mb-1" data-bs-toggle="tooltip"
                                         title="<?php echo $this->lang->line('print_vial_label') ?: 'Print Vial Label'; ?>">
                                          <i class="fas fa-vial"></i> &nbsp;<?php echo $this->lang->line('print_vial_label') ?: 'Print Vial Label'; ?>
-                                     </a>
-                                     <?php } ?>
-                                     <?php if (!empty($v->level_generate_bill) && $pf_owned && $pf_programme === 'enroll') { ?>
+                                      </a>
+                                      <?php } ?>
+                                      <?php if (!empty($v->level_print_vial)) { ?>
+                                      <a href="<?php echo site_url('admin/patientflow/print_medicine_instructions/' . $v->id); ?>" target="_blank"
+                                         class="btn btn-sm btn-outline-info w-100 mb-1" data-bs-toggle="tooltip"
+                                         title="Print Medicine Instructions">
+                                          <i class="fas fa-print"></i> &nbsp;Print Instructions
+                                      </a>
+                                      <?php } ?>
+                                      <?php if (!empty($v->level_generate_bill) && $pf_owned && $pf_programme === 'enroll') { ?>
                                      <button type="button" class="btn btn-primary btn-sm generatebill w-100 mb-1"
                                              data-visit-id="<?php echo (int) $v->id; ?>"
                                              data-patient-id="<?php echo (int) $v->patient_id; ?>"
@@ -663,13 +726,49 @@ if (!function_exists('pf_ct_age_label')) {
                                      <?php } ?>
                                        <?php // if ($pf_can_manage_billing && !empty($v->has_programme_bill)) { ?>
                                         <?php if (!empty($v->has_programme_bill) && (empty($v->billing_status) || $v->billing_status !== 'paid')) { ?>
-                                       <a href="<?php echo site_url('admin/patientflow/generate_qr_code/' . $v->id); ?>" target="_blank"
-                                               class="btn btn-sm btn-outline-info w-100 mb-1"
-                                               data-bs-toggle="tooltip"
-                                               title="<?php echo $this->lang->line('pay') ?: 'Pay'; ?>">
-                                           <i class="fa fa-credit-card"></i> &nbsp;<?php echo $this->lang->line('pay') ?: 'Pay'; ?>
-                                       </a>
-                                       <?php } ?>
+                                        <button type="button" class="btn btn-sm btn-outline-info w-100 mb-1 pf-open-qr-modal"
+                                                data-visit-id="<?php echo (int) $v->id; ?>"
+                                                data-bs-toggle="tooltip"
+                                                title="<?php echo $this->lang->line('pay') ?: 'Pay'; ?>">
+                                            <i class="fa fa-qrcode"></i> &nbsp;<?php echo $this->lang->line('pay') ?: 'Pay'; ?>
+                                        </button>
+                                        <?php } ?>
+                                        <?php if ($pf_owned && !empty($v->has_programme_bill) && $v->billing_status === 'paid' && $v->status !== 'completed' && !empty($pf_final_level) && (int) $v->current_level_id === (int) $pf_final_level->id) { ?>
+                                        <button type="button" class="btn btn-sm btn-outline-success w-100 mb-1 pf-dispatch-pharmacy"
+                                                data-visit-id="<?php echo (int) $v->id; ?>"
+                                                data-patient-name="<?php echo addslashes((string) $v->patient_name); ?>"
+                                                data-bs-toggle="tooltip"
+                                                title="Pharmacy Dispatch">
+                                            <i class="fas fa-truck-medical"></i> &nbsp;Pharmacy Dispatch
+                                        </button>
+                                        <?php } ?>
+                                        <?php if (!empty($v->patient_id) && !empty($v->level_show_patient_history)) { ?>
+                                        <a href="<?php echo site_url('admin/patientflow/patient_history/' . (int) $v->patient_id); ?>"
+                                           class="btn btn-sm btn-outline-primary w-100 mb-1" data-bs-toggle="tooltip"
+                                           title="<?php echo $this->lang->line('view_patient_history') ?: 'View Patient History'; ?>">
+                                            <i class="fa fa-history"></i> &nbsp;<?php echo $this->lang->line('view_patient_history') ?: 'View Patient History'; ?>
+                                        </a>
+                                        <?php } ?>
+                                        <?php if ($pf_owned && !empty($v->level_can_collect_charge) && empty($v->charge_reference) && (string) ($v->charge_status ?: 'pending') !== 'paid' && (float) ($v->charge_amount) > 0): ?>
+                                        <button type="button" class="btn btn-sm btn-outline-primary w-100 mb-1 pf-collect-charge"
+                                                data-visit-id="<?php echo (int) $v->id; ?>"
+                                                data-charge-amount="<?php echo (float) ($v->charge_amount ?: 0); ?>"
+                                                data-patient-name="<?php echo addslashes((string) $v->patient_name); ?>"
+                                                data-bs-toggle="tooltip"
+                                                title="<?php echo $this->lang->line('collect_charge') ?: 'Collect Charge'; ?>">
+                                            <i class="fas fa-money-bill-wave"></i> &nbsp;<?php echo $this->lang->line('collect_charge') ?: 'Collect Charge'; ?>
+                                        </button>
+                                        <?php endif; ?>
+                                        <?php if ($pf_owned && !empty($v->level_can_collect_charge) && !empty($v->charge_reference) && (string) ($v->charge_status ?: 'pending') !== 'paid'): ?>
+                                        <button type="button" class="btn btn-sm btn-outline-success w-100 mb-1 pf-mark-charge-paid"
+                                                data-visit-id="<?php echo (int) $v->id; ?>"
+                                                data-charge-reference="<?php echo htmlspecialchars((string) $v->charge_reference); ?>"
+                                                data-bs-toggle="tooltip"
+                                                title="<?php echo $this->lang->line('mark_charge_paid') ?: 'Charge Mark as Paid'; ?>">
+                                            <i class="fas fa-check-circle"></i> &nbsp;<?php echo $this->lang->line('mark_charge_paid') ?: 'Charge Mark as Paid'; ?>
+                                        </button>
+                                        <?php endif; ?>
+
 
 
                                     <!-- <button class="btn btn-sm btn-outline-info w-100" type="button"
@@ -678,14 +777,17 @@ if (!function_exists('pf_ct_age_label')) {
                                         <i class="fa fa-history"></i> &nbsp;<?php echo $this->lang->line('history') ?: 'History'; ?>
                                     </button> -->
                                      <?php
-                                     $pf_ct_arr = array(
-                                          'case_taking_type'        => (string) $v->case_taking_type,
-                                          'case_taking_description' => (string) $v->case_taking_description,
-                                      );
-                                      foreach (array('ct_sex', 'ct_primary_concern', 'ct_concern_duration', 'ct_primary_system', 'ct_dominant_nature', 'ct_bod1', 'ct_fsh1', 'ct_nos1', 'ct_constitution_code', 'ct_assessment_certainty', 'ct_status', 'ct_tissue_structure', 'ct_report_info', 'ct_review_reason', 'ct_secondary_concerns', 'ct_additional_note', 'ct_previous_treatment', 'ct_programme_suggestion', 'ct_programme_id') as $pf_ct_n) {
-                                         $pf_ct_arr[$pf_ct_n] = isset($v->$pf_ct_n) ? $v->$pf_ct_n : null;
-                                     }
-                                     $pf_ct_json = htmlspecialchars(json_encode($pf_ct_arr), ENT_QUOTES);
+                                      $pf_ct_arr = array(
+                                           'case_taking_type'        => (string) $v->case_taking_type,
+                                           'case_taking_description' => (string) $v->case_taking_description,
+                                       );
+                                        foreach (array('ct_sex', 'ct_primary_concern', 'ct_concern_duration', 'ct_primary_system', 'ct_dominant_nature', 'ct_bod1', 'ct_fsh1', 'ct_nos1', 'ct_constitution_code', 'ct_assessment_certainty', 'ct_status', 'ct_tissue_structure', 'ct_report_info', 'ct_review_reason', 'ct_secondary_concerns', 'ct_additional_note', 'ct_previous_treatment', 'ct_programme_suggestion', 'ct_programme_id', 'ct_purpose', 'ct_indication') as $pf_ct_n) {
+                                           $pf_ct_arr[$pf_ct_n] = isset($v->$pf_ct_n) ? $v->$pf_ct_n : null;
+                                       }
+                                        $pf_ct_arr['broad_area_series'] = isset($v->broad_area_series) ? $v->broad_area_series : null;
+                                        $pf_ct_arr['reason'] = isset($v->reason) ? $v->reason : null;
+                                        $pf_ct_arr['reason_fx_e'] = isset($v->reason_fx_e) ? $v->reason_fx_e : null;
+                                        $pf_ct_json = htmlspecialchars(json_encode($pf_ct_arr), ENT_QUOTES);
                                      // May this row's case taking be edited? Needs the
                                      // patient_flow / can_edit privilege, an existing case
                                      // taking, and either superadmin status OR ownership of
@@ -722,8 +824,12 @@ if (!function_exists('pf_ct_age_label')) {
                                              data-patient-id="<?php echo (int) $v->patient_id; ?>"
                                              data-patient="<?php echo addslashes((string) $v->patient_name); ?>"
                                              data-patient-uuid="<?php echo addslashes((string) $v->patient_uuid); ?>"
-                                             data-ct="<?php echo $pf_ct_json; ?>"
-                                             title="<?php echo $this->lang->line('medicine_selection') ?: 'Medicine Selection'; ?>">
+                                                                                          data-ct="<?php echo $pf_ct_json; ?>"
+                                             data-broad-area-series="<?php echo addslashes((string) ($v->broad_area_series ?? '')); ?>"
+                                             data-reason="<?php echo addslashes((string) ($v->reason ?? '')); ?>"
+                                             data-reason-fx-e="<?php echo addslashes((string) ($v->reason_fx_e ?? '')); ?>"
+                                             title="<?php echo $this->lang->line('medicine_selection') ?: 'Medicine Selection'; ?>"
+>
                                         <i class="fas fa-prescription"></i> &nbsp;<?php echo $this->lang->line('medicine_selection') ?: 'Medicine Selection'; ?>
                                       </button>
                                       <?php } ?>
@@ -741,15 +847,21 @@ if (!function_exists('pf_ct_age_label')) {
                                      <button type="button"
                                              class="btn btn-sm btn-outline-info w-100 mb-1 pf-case-view-btn"
                                              data-bs-toggle="tooltip"
-                                             data-visit="<?php echo (int) $v->id; ?>"
-                                             data-patient-uuid="<?php echo addslashes((string) $v->patient_uuid); ?>"
-                                             data-patient="<?php echo addslashes((string) $v->patient_name); ?>"
-                                             data-visit-type="<?php echo addslashes((string) ($v->visit_type ?: 'single')); ?>"
-                                             data-partner-patient="<?php echo addslashes((string) ($v->partner_patient_name ?? '')); ?>"
-                                             data-ct="<?php echo $pf_ct_json; ?>"
-                                             data-by="<?php echo addslashes(trim(((string) $v->case_taking_by_name) . ' ' . (string) $v->case_taking_by_surname)); ?>"
-                                             data-at="<?php echo addslashes((string) $v->case_taking_at); ?>"
+                                              data-visit="<?php echo (int) $v->id; ?>"
+                                              data-patient-uuid="<?php echo addslashes((string) $v->patient_uuid); ?>"
+                                              data-patient="<?php echo addslashes((string) $v->patient_name); ?>"
+                                              data-visit-type="<?php echo addslashes((string) ($v->visit_type ?: 'single')); ?>"
+                                              data-partner-patient="<?php echo addslashes((string) ($v->partner_patient_name ?? '')); ?>"
+                                              data-ct="<?php echo $pf_ct_json; ?>"
+                                              data-by="<?php echo addslashes(trim(((string) $v->case_taking_by_name) . ' ' . (string) $v->case_taking_by_surname)); ?>"
+                                              data-at="<?php echo addslashes((string) $v->case_taking_at); ?>"
+                                              data-level-no="<?php echo (int) $v->level_no; ?>"
+                                              data-level-code="<?php echo addslashes((string) $v->level_code); ?>"
+                                              data-level-title="<?php echo addslashes((string) $v->level_title); ?>"
+                                              data-level-doctor="<?php echo addslashes(trim(((string) $v->case_taking_by_name) . ' ' . (string) $v->case_taking_by_surname)); ?>"
+                                              data-level-employee-id="<?php echo addslashes((string) $v->case_taking_by_employee_id); ?>"
                                               data-can-edit="<?php echo $pf_can_edit_ct ? '1' : '0'; ?>"
+
 
                                              title="<?php echo $this->lang->line('view_case_taking') ?: 'View Case Taking'; ?>">
                                           <i class="fa fa-eye"></i> &nbsp;<?php echo $this->lang->line('view_case_taking') ?: 'View Case Taking'; ?>
@@ -2036,6 +2148,14 @@ foreach ($pf_ct_slots as $pf_key => $pf_slot) {
 
                                 <input type="hidden" id="pf_ct_visit_id" value="">
                                 <input type="hidden" id="pf_ct_is_edit" value="0">
+                                <input type="hidden" id="pf_ct_broad_visit_id" value="">
+                                <input type="hidden" id="pf_ct_broad_stage_id" value="">
+                                <input type="hidden" id="pf_ct_broad_patient_uuid" value="">
+                                <input type="hidden" id="pf_ct_broad_concern" value="">
+                                <input type="hidden" id="pf_ct_broad_sex" value="">
+                                <input type="hidden" id="pf_ct_broad_bod" value="0">
+                                <input type="hidden" id="pf_ct_broad_fsh" value="0">
+                                <input type="hidden" id="pf_ct_broad_nos" value="0">
 
                                 <!-- Primary Concern & History -->
                                 <div class="sh-form-card">
@@ -2058,7 +2178,8 @@ foreach ($pf_ct_slots as $pf_key => $pf_slot) {
                                                 <select class="form-select select2 w-100" id="pf_ct_primary_system" name="pf_ct_primary_system" required>
                                                     <option value="">Select system / area</option>
                                                     <?php foreach ($broad_area_rules as $ps) {
-                                                        echo '<option value="' . htmlspecialchars((string) $ps->concern_pattern) . '">' . htmlspecialchars((string) $ps->concern_pattern) . '</option>';
+                                                        $app = trim((string) ($ps->applicability ?? ''));
+                                                        echo '<option value="' . htmlspecialchars((string) $ps->concern_pattern) . '" data-applicability="' . htmlspecialchars($app) . '">' . htmlspecialchars((string) $ps->concern_pattern) . '</option>';
                                                     }
                                                     ?>
                                                     <!-- <option value="Internal organs">Internal organs</option>
@@ -2101,6 +2222,12 @@ foreach ($pf_ct_slots as $pf_key => $pf_slot) {
                                                     <option value="emergency"><?php echo $this->lang->line('case_emergency') ?: 'Emergency'; ?></option>
                                                     <option value="review"><?php echo $this->lang->line('case_review') ?: 'Review'; ?></option>
                                                 </select></div>
+
+                                            <div class="col-md-6"><label class="form-label form-label-sm">Purpose <small class="text-muted"></small></label>
+                                                <select class="form-select" id="pf_ct_purpose"><option value="">Select Purpose</option></select></div>
+                                            <div class="col-md-6"><label class="form-label form-label-sm">Indication <small class="text-muted"></small></label>
+                                                <select class="form-select" id="pf_ct_indication"><option value="">Select Indication</option></select></div>
+
                                             <div class="col-md-6"><label class="form-label form-label-sm">Tissue / structure <small class="text-muted">(when relevant to broad area)</small></label>
                                                 <input type="text" class="form-control" id="pf_ct_tissue_structure" maxlength="255"></div>
                                             <div class="col-md-6"><label class="form-label form-label-sm">Report information <small class="text-muted">(when reports exist)</small></label>
@@ -2153,6 +2280,57 @@ foreach ($pf_ct_slots as $pf_key => $pf_slot) {
                                     </div>
                                 </div>
 
+                                <?php if ($this->rbac->hasPrivilege('patient_flow', 'can_add')): ?>
+                                <!-- Constitution & Concern (Saved text only) -->
+                                <div class="sh-form-card mb-3" id="pf_ct_broad_constitution_card" style="display:none;">
+                                    <div class="sh-card-header">
+                                        <span class="sh-card-header-title"><i class="fa fa-user-secret"></i> Constitution &amp; Concern</span>
+                                        <button type="button" class="btn btn-sm btn-outline-dark py-0 px-2" id="pf_ct_broad_resolve" style="" title="Refresh / Resolve broad area series"><i class="fas fa-sync-alt me-1"></i> Refresh</button>
+                                    </div>
+                                    <div class="sh-card-body">
+                                        <div class="row g-2">
+                                            <div class="col-md-4">
+                                                <div class="fw-bold fs-6 mt-1"><code id="pf_ct_view_constitution">—</code></div>
+                                            </div>
+                                            <div class="col-md-4">
+                                                <div class="fw-bold fs-6 mt-1 text-primary" id="pf_ct_view_primary_system">—</div>
+                                            </div>
+                                            <div class="col-md-4">
+                                                <div class="fw-bold fs-6 mt-1 text-info" id="pf_ct_view_stage">—</div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <!-- Select Broad Area Series -->
+                                <div class="sh-form-card mb-3" id="pf_ct_broad_series_card" style="display:none;">
+                                    <div class="sh-card-header">
+                                        <span class="sh-card-header-title"><i class="fas fa-layer-group"></i> Select Broad Area Series</span>
+                                    </div>
+                                    <div class="sh-card-body">
+                                        <div class="row g-2">
+                                            <div class="col-md-12">
+                                                <label class="form-label form-label-sm mb-1">Series</label>
+                                                <select class="form-select form-select-sm" id="pf_ct_broad_series" autocomplete="off"><option value="">Select Series</option></select>
+                                            </div>
+                                            <!-- <div class="col-md-5 d-flex align-items-end">
+                                                <button type="button" class="btn btn-sm btn-primary w-100" id="pf_ct_fetch_series">
+                                                    <i class="fas fa-search me-1"></i> Fetch Medicines
+                                                </button>
+                                            </div> -->
+                                        </div>
+                                        <div class="text-muted small mt-2">Choose a broad area series to view medicines mapped to it.</div>
+                                    </div>
+                                </div>
+
+                                <div class="alert small py-2 mb-2 d-flex align-items-center justify-content-between flex-wrap gap-2 alert-info" id="pf_ct_broad_status">
+                                    <div class="d-flex align-items-center">
+                                        <i class="fa fa-info-circle me-2" id="pf_ct_broad_icon"></i>
+                                        <span id="pf_ct_broad_status_text">Resolve Sex + Primary System to see broad area series.</span>
+                                    </div>
+                                </div>
+                                <?php endif; ?>
+
                                 <!-- Assessment & Status -->
                                 <div class="sh-form-card">
                                     <div class="sh-card-header">
@@ -2200,7 +2378,7 @@ foreach ($pf_ct_slots as $pf_key => $pf_slot) {
                                     </div>
                                 </div>
 
-                                <div class="sh-form-card p-0">
+                                <div class="sh-form-card p-0" style="display:none;">
                                     <div class="sh-card-header">
                                         <span class="sh-card-header-title"><i class="fa fa-user"></i> Patient History</span>
                                     </div>
@@ -2252,53 +2430,82 @@ foreach ($pf_ct_slots as $pf_key => $pf_slot) {
                 </h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
-            <div class="modal-body">
-                <p class="mb-1 text-muted small" id="pf_ctv_patient"></p>
-                <p class="mb-2 small" id="pf_ctv_visit_info"></p>
-                <div class="row g-2">
-                    <div class="col-md-6">
-                        <div class="sh-form-card">
-                            <div class="sh-card-header">
-                                <span class="sh-card-header-title"><i class="fa fa-stethoscope"></i> Case Summary</span>
-                            </div>
-                            <div class="sh-card-body">
-                        <table class="table table-bordered table-sm mb-0">
-                            <tr><th style="width:40%"><?php echo $this->lang->line('case_taking_type') ?: 'Case Taking Type'; ?></th><td id="pf_ctv_case_taking_type"></td></tr>
-                            <tr><th>Constitution Code</th><td id="pf_ctv_ct_constitution_code"></td></tr>
-                            <tr><th>Sex</th><td id="pf_ctv_ct_sex"></td></tr>
-                            <tr><th>Primary concern</th><td id="pf_ctv_ct_primary_concern"></td></tr>
-                            <tr><th>Duration of concern</th><td id="pf_ctv_ct_concern_duration"></td></tr>
-                            <tr><th>Primary system / area</th><td id="pf_ctv_ct_primary_system"></td></tr>
-                            <tr><th>Dominant nature</th><td id="pf_ctv_ct_dominant_nature"></td></tr>
-                            <tr><th>Body Type</th><td id="pf_ctv_ct_bod1"></td></tr>
-                            <tr><th>Face Type</th><td id="pf_ctv_ct_fsh1"></td></tr>
-                            <tr><th>Nose Type</th><td id="pf_ctv_ct_nos1"></td></tr>
-                            <tr><th>Assessment certainty</th><td id="pf_ctv_ct_assessment_certainty"></td></tr>
-                        </table>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="col-md-6">
-                        <div class="sh-form-card">
-                            <div class="sh-card-header">
-                                <span class="sh-card-header-title"><i class="fas fa-clipboard-check"></i> Assessment &amp; Status</span>
-                            </div>
-                            <div class="sh-card-body">
-                        <table class="table table-bordered table-sm mb-0">
-                            <tr><th style="width:40%">Case status</th><td id="pf_ctv_ct_status"></td></tr>
-                            <tr><th>Review Required reason</th><td id="pf_ctv_ct_review_reason"></td></tr>
-                            <tr><th>Tissue / structure</th><td id="pf_ctv_ct_tissue_structure"></td></tr>
-                            <tr><th>Report information</th><td id="pf_ctv_ct_report_info"></td></tr>
-                            <tr><th>Secondary concerns</th><td id="pf_ctv_ct_secondary_concerns"></td></tr>
-                            <tr><th><?php echo $this->lang->line('description') ?: 'Description'; ?></th><td id="pf_ctv_desc"></td></tr>
-                            <tr><th>Additional note</th><td id="pf_ctv_ct_additional_note"></td></tr>
-                            <tr><th>Previous treatment</th><td id="pf_ctv_ct_previous_treatment"></td></tr>
-                            <tr><th>Programme suggestion</th><td id="pf_ctv_ct_programme_suggestion"></td></tr>
-                            <tr><th><?php echo $this->lang->line('taken_by') ?: 'Taken By'; ?></th><td id="pf_ctv_by"></td></tr>
-                            <tr><th><?php echo $this->lang->line('taken_at') ?: 'Taken At'; ?></th><td id="pf_ctv_at"></td></tr>
-                        </table>
+            <div class="pup-scroll-area">
+                <div class="modal-body">
+                    <p class="mb-1 text-muted small" id="pf_ctv_patient"></p>
+                    <p class="mb-2 small" id="pf_ctv_visit_info"></p>
+                    <div class="row g-2">
+                        <div class="col-md-6">
+                            <div class="sh-form-card">
+                                <div class="sh-card-header">
+                                    <span class="sh-card-header-title"><i class="fa fa-stethoscope"></i> Case Summary</span>
+                                </div>
+                                <div class="sh-card-body">
+                            <table class="table table-bordered table-sm mb-0">
+                                <tr><th style="width:40%"><?php echo $this->lang->line('case_taking_type') ?: 'Case Taking Type'; ?></th><td id="pf_ctv_case_taking_type"></td></tr>
+                                <tr><th>Constitution Code</th><td id="pf_ctv_ct_constitution_code"></td></tr>
+                                <tr><th>Sex</th><td id="pf_ctv_ct_sex"></td></tr>
+                                <tr><th>Primary concern</th><td id="pf_ctv_ct_primary_concern"></td></tr>
+                                <tr><th>Duration of concern</th><td id="pf_ctv_ct_concern_duration"></td></tr>
+                                <tr><th>Primary system / area</th><td id="pf_ctv_ct_primary_system"></td></tr>
+                                <tr><th>Dominant nature</th><td id="pf_ctv_ct_dominant_nature"></td></tr>
+                                <tr><th>Body Type</th><td id="pf_ctv_ct_bod1"></td></tr>
+                                <tr><th>Face Type</th><td id="pf_ctv_ct_fsh1"></td></tr>
+                                <tr><th>Nose Type</th><td id="pf_ctv_ct_nos1"></td></tr>
+                                <tr><th>Assessment certainty</th><td id="pf_ctv_ct_assessment_certainty"></td></tr>
+                                <tr><th>Reason For Medicine Change</th><td id="pf_ctv_reason"></td></tr>
+                                <tr><th>FX/E Prescription Reason</th><td id="pf_ctv_reason_fx_e"></td></tr>
+                            </table>
+                                </div>
                             </div>
                         </div>
+                        <div class="col-md-6">
+                            <div class="sh-form-card">
+                                <div class="sh-card-header">
+                                    <span class="sh-card-header-title"><i class="fas fa-clipboard-check"></i> Assessment &amp; Status</span>
+                                </div>
+                                <div class="sh-card-body">
+                            <table class="table table-bordered table-sm mb-0">
+                                <tr><th style="width:40%">Case status</th><td id="pf_ctv_ct_status"></td></tr>
+                                <tr><th>Review Required reason</th><td id="pf_ctv_ct_review_reason"></td></tr>
+                                <tr><th>Tissue / structure</th><td id="pf_ctv_ct_tissue_structure"></td></tr>
+                                <tr><th>Report information</th><td id="pf_ctv_ct_report_info"></td></tr>
+                                <tr><th>Secondary concerns</th><td id="pf_ctv_ct_secondary_concerns"></td></tr>
+                                <tr><th><?php echo $this->lang->line('description') ?: 'Description'; ?></th><td id="pf_ctv_desc"></td></tr>
+                                <tr><th>Additional note</th><td id="pf_ctv_ct_additional_note"></td></tr>
+                                <tr><th>Previous treatment</th><td id="pf_ctv_ct_previous_treatment"></td></tr>
+                                <tr><th>Programme suggestion</th><td id="pf_ctv_ct_programme_suggestion"></td></tr>
+                                <tr><th><?php echo $this->lang->line('taken_by') ?: 'Taken By'; ?></th><td id="pf_ctv_by"></td></tr>
+                                <tr><th><?php echo $this->lang->line('taken_at') ?: 'Taken At'; ?></th><td id="pf_ctv_at"></td></tr>
+                                <tr><th>Level</th><td id="pf_ctv_level"></td></tr>
+                                <tr><th>Doctor</th><td id="pf_ctv_doctor"></td></tr>
+                            </table>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-12 mt-2">
+                            <div class="sh-form-card">
+                                <div class="sh-card-header">
+                                    <span class="sh-card-header-title"><i class="fas fa-prescription-bottle-alt"></i> Medicines Allotted</span>
+                                </div>
+                                <div class="sh-card-body">
+                                    <table class="table table-bordered table-sm mb-0">
+                                        <thead>
+                                            <tr>
+                                                <th style="width:40%">Medicine</th>
+                                                <th>Series</th>
+                                                <th>Variant</th>
+                                                <th>Pharmacy</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="pf_ctv_medicines">
+                                            <tr><td colspan="4" class="text-muted text-center">Loading…</td></tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+
                     </div>
                 </div>
             </div>
@@ -2309,6 +2516,11 @@ foreach ($pf_ct_slots as $pf_key => $pf_slot) {
                 <?php if ($this->rbac->hasPrivilege('patient_flow', 'can_edit')) { ?>
                 <button type="button" class="btn btn-warning" id="pf_ctv_edit">
                     <i class="fa fa-edit"></i> <?php echo $this->lang->line('edit_case_taking') ?: 'Edit Case Taking'; ?>
+                </button>
+                <?php } ?>
+                <?php if ($this->rbac->hasPrivilege('patient_flow', 'can_add')) { ?>
+                <button type="button" class="btn btn-outline-primary d-none" id="pf_ctv_manage_meds" data-visit="">
+                    <i class="fas fa-prescription"></i> Manage Medicines
                 </button>
                 <?php } ?>
             </div>
@@ -2350,59 +2562,89 @@ foreach ($pf_ct_slots as $pf_key => $pf_slot) {
                                         </div>
                                     </div>
                                     <div class="sh-info-grid pf-ct-info-grid">
-                                            <div class="sh-info-item">
-                                                <span class="sh-info-label"><i class="fas fa-calendar-alt"></i> <?php echo $this->lang->line('age'); ?></span>
-                                                <span class="sh-info-value" id="pf_ms_pi_age">&mdash;</span>
-                                            </div>
-                                            <div class="sh-info-item">
-                                                <span class="sh-info-label"><i class="fas fa-birthday-cake"></i> <?php echo $this->lang->line('date_of_birth'); ?></span>
-                                                <span class="sh-info-value" id="pf_ms_pi_dob">&mdash;</span>
-                                            </div>
-                                            <div class="sh-info-item">
-                                                <span class="sh-info-label"><i class="fas fa-venus-mars"></i> <?php echo $this->lang->line('gender'); ?></span>
-                                                <span class="sh-info-value" id="pf_ms_pi_gender">&mdash;</span>
-                                            </div>
-                                            <div class="sh-info-item">
-                                                <span class="sh-info-label"><i class="fa fa-ring"></i> <?php echo $this->lang->line('marital_status'); ?></span>
-                                                <span class="sh-info-value" id="pf_ms_pi_marital">&mdash;</span>
-                                            </div>
-                                            <div class="sh-info-item">
-                                                <span class="sh-info-label"><i class="fas fa-tint"></i> <?php echo $this->lang->line('blood_group'); ?></span>
-                                                <span class="sh-info-value" id="pf_ms_pi_blood_group">&mdash;</span>
-                                            </div>
-                                            <div class="sh-info-item">
-                                                <span class="sh-info-label"><i class="fas fa-user-friends"></i> <?php echo $this->lang->line('guardian_name'); ?></span>
-                                                <span class="sh-info-value" id="pf_ms_pi_guardian">&mdash;</span>
-                                            </div>
-                                            <div class="sh-info-item">
-                                                <span class="sh-info-label"><i class="fas fa-phone"></i> <?php echo $this->lang->line('phone'); ?></span>
-                                                <span class="sh-info-value" id="pf_ms_pi_mobile">&mdash;</span>
-                                            </div>
-                                            <div class="sh-info-item">
-                                                <span class="sh-info-label"><i class="fas fa-envelope"></i> <?php echo $this->lang->line('email'); ?></span>
-                                                <span class="sh-info-value" id="pf_ms_pi_email">&mdash;</span>
-                                            </div>
-                                            <div class="sh-info-item">
-                                                <span class="sh-info-label"><i class="fas fa-id-card"></i> <?php echo $this->lang->line('identification_number'); ?></span>
-                                                <span class="sh-info-value" id="pf_ms_pi_idno">&mdash;</span>
-                                            </div>
-                                            <div class="sh-info-item pf-ct-info-wide">
-                                                <span class="sh-info-label"><i class="fas fa-map-marker-alt"></i> <?php echo $this->lang->line('address'); ?></span>
-                                                <span class="sh-info-value" id="pf_ms_pi_address">&mdash;</span>
-                                            </div>
-                                            <div class="sh-info-item pf-ct-info-wide">
-                                                <span class="sh-info-label"><i class="fas fa-heartbeat"></i> <?php echo $this->lang->line('known_allergies'); ?></span>
-                                                <span class="sh-info-value" id="pf_ms_pi_allergies">&mdash;</span>
-                                            </div>
-                                            <div class="sh-info-item">
-                                                <span class="sh-info-label"><i class="fas fa-user-secret"></i> Constitution Code</span>
-                                                <span class="sh-info-value" id="pf_ms_constitution_code">&mdash;</span>
-                                            </div>
-                                            <div class="sh-info-item">
-                                                <span class="sh-info-label"><i class="fas fa-layer-group"></i> Variant</span>
-                                                <span class="sh-info-value" id="pf_ms_variant_badge">&mdash;</span>
-                                            </div>
+                                        <div class="sh-info-item">
+                                            <span class="sh-info-label"><i class="fas fa-calendar-alt"></i> <?php echo $this->lang->line('age'); ?></span>
+                                            <span class="sh-info-value" id="pf_ms_pi_age">&mdash;</span>
                                         </div>
+                                        <div class="sh-info-item">
+                                            <span class="sh-info-label"><i class="fas fa-birthday-cake"></i> <?php echo $this->lang->line('date_of_birth'); ?></span>
+                                            <span class="sh-info-value" id="pf_ms_pi_dob">&mdash;</span>
+                                        </div>
+                                        <div class="sh-info-item">
+                                            <span class="sh-info-label"><i class="fas fa-venus-mars"></i> <?php echo $this->lang->line('gender'); ?></span>
+                                            <span class="sh-info-value" id="pf_ms_pi_gender">&mdash;</span>
+                                        </div>
+                                        <div class="sh-info-item">
+                                            <span class="sh-info-label"><i class="fa fa-ring"></i> <?php echo $this->lang->line('marital_status'); ?></span>
+                                            <span class="sh-info-value" id="pf_ms_pi_marital">&mdash;</span>
+                                        </div>
+                                        <div class="sh-info-item">
+                                            <span class="sh-info-label"><i class="fas fa-tint"></i> <?php echo $this->lang->line('blood_group'); ?></span>
+                                            <span class="sh-info-value" id="pf_ms_pi_blood_group">&mdash;</span>
+                                        </div>
+                                        <div class="sh-info-item">
+                                            <span class="sh-info-label"><i class="fas fa-user-friends"></i> <?php echo $this->lang->line('guardian_name'); ?></span>
+                                            <span class="sh-info-value" id="pf_ms_pi_guardian">&mdash;</span>
+                                        </div>
+                                        <div class="sh-info-item">
+                                            <span class="sh-info-label"><i class="fas fa-phone"></i> <?php echo $this->lang->line('phone'); ?></span>
+                                            <span class="sh-info-value" id="pf_ms_pi_mobile">&mdash;</span>
+                                        </div>
+                                        <div class="sh-info-item">
+                                            <span class="sh-info-label"><i class="fas fa-envelope"></i> <?php echo $this->lang->line('email'); ?></span>
+                                            <span class="sh-info-value" id="pf_ms_pi_email">&mdash;</span>
+                                        </div>
+                                        <div class="sh-info-item">
+                                            <span class="sh-info-label"><i class="fas fa-id-card"></i> <?php echo $this->lang->line('identification_number'); ?></span>
+                                            <span class="sh-info-value" id="pf_ms_pi_idno">&mdash;</span>
+                                        </div>
+                                        <div class="sh-info-item pf-ct-info-wide">
+                                            <span class="sh-info-label"><i class="fas fa-map-marker-alt"></i> <?php echo $this->lang->line('address'); ?></span>
+                                            <span class="sh-info-value" id="pf_ms_pi_address">&mdash;</span>
+                                        </div>
+                                        <div class="sh-info-item pf-ct-info-wide">
+                                            <span class="sh-info-label"><i class="fas fa-heartbeat"></i> <?php echo $this->lang->line('known_allergies'); ?></span>
+                                            <span class="sh-info-value" id="pf_ms_pi_allergies">&mdash;</span>
+                                        </div>
+                                        <div class="sh-info-item">
+                                            <span class="sh-info-label"><i class="fas fa-user-secret"></i> Constitution Code</span>
+                                            <span class="sh-info-value" id="pf_ms_constitution_code">&mdash;</span>
+                                        </div>
+                                        <div class="sh-info-item">
+                                            <span class="sh-info-label"><i class="fas fa-layer-group"></i> Variant</span>
+                                            <span class="sh-info-value" id="pf_ms_variant_badge">&mdash;</span>
+                                        </div>
+                                        <div class="sh-info-item">
+                                            <span class="sh-info-label"><i class="fa fa-file-alt"></i> Purpose</span>
+                                            <span class="sh-info-value" id="pf_ms_pi_purpose">&mdash;</span>
+                                        </div>
+                                        <div class="sh-info-item">
+                                            <span class="sh-info-label"><i class="fa fa-bullseye"></i> Indication</span>
+                                            <span class="sh-info-value" id="pf_ms_pi_indication">&mdash;</span>
+                                        </div>
+                                        <div class="sh-info-item">
+                                            <span class="sh-info-label"><i class="fas fa-layer-group"></i> Stage</span>
+                                            <span class="sh-info-value" id="pf_ms_pi_stage">&mdash;</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="sh-form-card d-none" id="pf_ms_reason_wrapper">
+                                <div class="sh-card-header">
+                                    <span class="sh-card-header-title"><i class="fa fa-comment"></i> Reason to Change</span>
+                                </div>
+                                <div class="sh-card-body">
+                                    <textarea class="form-control form-control-sm mb-2" id="pf_ms_reason" rows="2" placeholder="Please enter a reason for selecting this medicine..."></textarea>
+                                    <div class="form-text small text-muted">Required when you select or change any medicine.</div>
+                                </div>
+                            </div>
+                            <div class="sh-form-card d-none" id="pf_ms_reason_fx_e_wrapper">
+                                <div class="sh-card-header">
+                                    <span class="sh-card-header-title"><i class="fa fa-exclamation-triangle"></i> Reason to Prescribe FX/E Medicine</span>
+                                </div>
+                                <div class="sh-card-body">
+                                    <textarea class="form-control form-control-sm mb-2" id="pf_ms_reason_fx_e" rows="2" placeholder="Reason for prescribing FX/E series medicine..."></textarea>
+                                    <div class="form-text small text-muted">Required when you select any FX or E series medicine.</div>
                                 </div>
                             </div>
                         </div>
@@ -2421,7 +2663,7 @@ foreach ($pf_ct_slots as $pf_key => $pf_slot) {
                             <input type="hidden" id="pf_ms_nos" value="">
 
                             <!-- Constitution & Concern (Saved text only) -->
-                            <div class="sh-form-card mb-3">
+                            <div class="sh-form-card mb-3" style="display:none;">
                                 <div class="sh-card-header">
                                     <span class="sh-card-header-title"><i class="fa fa-user-secret"></i> Constitution &amp; Concern</span>
 
@@ -2449,7 +2691,7 @@ foreach ($pf_ct_slots as $pf_key => $pf_slot) {
 
                             <div class="sh-form-card mb-3" id="pf_ms_broad_series_card" style="display:none;">
                                 <div class="sh-card-header">
-                                    <span class="sh-card-header-title"><i class="fa fa-layer-group"></i> Select Broad Area Series</span>
+                                    <span class="sh-card-header-title"><i class="fas fa-layer-group"></i> Select Broad Area Series</span>
                                 </div>
                                 <div class="sh-card-body">
                                     <div class="row g-2">
@@ -2469,7 +2711,7 @@ foreach ($pf_ct_slots as $pf_key => $pf_slot) {
                                 </div>
                             </div>
 
-                            <div class="alert alert-info small py-2 mb-2 d-flex align-items-center justify-content-between flex-wrap gap-2" id="pf_med_select_status">
+                            <div class="alert alert-info small py-2 mb-2 mt-3 d-flex align-items-center justify-content-between flex-wrap gap-2" id="pf_med_select_status">
                                 <div class="d-flex align-items-center">
                                     <i class="fa fa-info-circle me-2" id="pf_med_select_icon"></i>
                                     <span id="pf_med_select_text">Resolving medicines...</span>
@@ -2517,11 +2759,43 @@ foreach ($pf_ct_slots as $pf_key => $pf_slot) {
                 <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">
                     <?php echo $this->lang->line('cancel') ?: 'Cancel'; ?>
                 </button>
-                <div class="d-none" id="pf_ms_reason_wrapper">
-                    <textarea class="form-control form-control-sm mb-2" id="pf_ms_reason" rows="2" placeholder="Reason for prescribing FX/E medicine..."></textarea>
-                </div>
                 <button type="button" class="btn btn-info" id="pf_ms_save">
                     <i class="fa fa-check-circle"></i> <?php echo $this->lang->line('save') ?: 'Save'; ?>
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ===== Patientflow: Medicine Approval Modal ===== -->
+<div class="modal fade" id="pfMedicineApprovalModal" tabindex="-1" role="dialog" aria-labelledby="pfMedicineApprovalModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-sm" role="document">
+        <div class="modal-content">
+            <div class="modal-header bg-primary text-white">
+                <h5 class="modal-title" id="pfMedicineApprovalModalLabel" style="padding-top: 12px; padding-bottom: 0px;">
+                    <i class="fa fa-prescription-bottle"></i> <?php echo $this->lang->line('medicine_approval'); ?>
+                </h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="pf_ma_visit_id" value="">
+                <p class="mb-1 text-muted small" id="pf_ma_patient"></p>
+                <p class="mb-2"><strong id="pf_ma_status_label"></strong></p>
+                <div class="form-group" id="pf_ma_remarks_wrap">
+                    <label class="form-label form-label-sm"><?php echo $this->lang->line('medicine_approval_reason') ?: 'Remarks'; ?> <small class="req"> *</small></label>
+                    <textarea class="form-control" id="pf_ma_remarks" rows="2" placeholder="Enter reason..."></textarea>
+                </div>
+                <p class="text-danger small mb-0 mt-2 d-none" id="pf_ma_notice"></p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">
+                    <?php echo $this->lang->line('cancel') ?: 'Cancel'; ?>
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-danger" id="pf_ma_reject_btn" data-action="reject">
+                    <i class="fa fa-times"></i> <?php echo $this->lang->line('medicine_approval_rejected') ?: 'Reject'; ?>
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-success" id="pf_ma_approve_btn" data-action="approve">
+                    <i class="fa fa-check"></i> <?php echo $this->lang->line('medicine_approval_approved') ?: 'Approve'; ?>
                 </button>
             </div>
         </div>
@@ -2534,13 +2808,15 @@ var pfCtLbl = {
     add: <?php echo json_encode($this->lang->line('case_taking') ?: 'Case Taking'); ?>,
     edit: <?php echo json_encode($this->lang->line('edit_case_taking') ?: 'Edit Case Taking'); ?>
 };
+var pfStaffId = <?php echo intval($this->customlib->getStaffID()); ?>;
 // Case-taking detail fields (must match case_taking_columns() in the model).
 var pfCtCols = [
     'case_taking_type', 'case_taking_description',
     'ct_sex', 'ct_primary_concern', 'ct_concern_duration', 'ct_primary_system', 'ct_dominant_nature',
     'ct_bod1', 'ct_fsh1', 'ct_nos1',
     'ct_assessment_certainty', 'ct_status', 'ct_tissue_structure', 'ct_report_info',
-    'ct_review_reason', 'ct_secondary_concerns', 'ct_additional_note', 'ct_previous_treatment', 'ct_programme_suggestion', 'ct_programme_id'
+    'ct_review_reason', 'ct_secondary_concerns', 'ct_additional_note', 'ct_previous_treatment', 'ct_programme_suggestion', 'ct_programme_id',
+    'ct_purpose', 'ct_indication',
 ];
 
 var pfCtLookup = <?php echo json_encode($pf_lk); ?>;
@@ -2576,6 +2852,7 @@ foreach ($visits as $pf_v) {
         'identification_number' => (string) $pf_v->identification_number,
         'address'       => (string) $pf_v->address,
         'known_allergies' => (string) $pf_v->known_allergies,
+        'patient_id'      => (int) $pf_v->patient_id,
         'note'          => (string) $pf_v->note,
     );
 }
@@ -2616,12 +2893,281 @@ function pfCtPreviewCode() {
 $(document).on('change', '#pf_ct_sex, #pf_ct_bod1, #pf_ct_fsh1, #pf_ct_nos1', function () {
     pfCtPreviewCode();
 });
+// Resolve the broad area series for the case taking modal from Sex + Primary
+// System (+ body/face/nose) via the existing get_medicines_for_visit endpoint.
+// Populates the #pf_ct_broad_series selectbox and shows the broad area card.
+function pfCtFetchBroadSeries() {
+    var $card = $('#pf_ct_broad_series_card');
+    var $constCard = $('#pf_ct_broad_constitution_card');
+    var $sel = $('#pf_ct_broad_series');
+    var $status = $('#pf_ct_broad_status');
+    var $statusText = $('#pf_ct_broad_status_text');
+    var ActConstCode = $('#pf_ct_view_constitution');
+    var $concern = $('#pf_ct_view_primary_system');
+    var $stage = $('#pf_ct_view_stage');
+    var visitId = $('#pf_ct_visit_id').val();
+    if (!visitId) {
+        $card.hide(); $constCard.hide(); $status.hide();
+        return;
+    }
+    var sex = $('#pf_ct_sex').val() || '';
+    var primarySystem = $('#pf_ct_primary_system').val() || '';
+    var bod = parseInt($('#pf_ct_bod1').val(), 10) || 0;
+    var fsh = parseInt($('#pf_ct_fsh1').val(), 10) || 0;
+    var nos = parseInt($('#pf_ct_nos1').val(), 10) || 0;
+    var concern = $('#pf_ct_primary_concern').val() || '';
+
+    // Populate hidden inputs for AJAX calls.
+    $('#pf_ct_broad_visit_id').val(visitId);
+    $('#pf_ct_broad_concern').val(concern);
+    $('#pf_ct_broad_sex').val(sex);
+    $('#pf_ct_broad_bod').val(bod);
+    $('#pf_ct_broad_fsh').val(fsh);
+    $('#pf_ct_broad_nos').val(nos);
+
+    // Show constitution & concern card with read-only text.
+    var g = (sex === 'M') ? 'Male' : (sex === 'F') ? 'Female' : '';
+    var constCode = '—';
+    if (g && bod && fsh && nos) {
+        for (var i = 0; i < pfConstitutionRows.length; i++) {
+            var r = pfConstitutionRows[i];
+            if (r.g === g && r.b === bod && r.f === fsh && r.n === nos) { constCode = r.c; break; }
+        }
+    }
+    ActConstCode.text(constCode);
+    console.log('Resolved constitution code:', constCode);
+    $concern.text(primarySystem || '—');
+    $constCard.show();
+
+    if (sex === '' || primarySystem === '' || bod <= 0 || fsh <= 0 || nos <= 0) {
+        $card.hide();
+        $sel.empty().append('<option value="">Select Series</option>');
+        $stage.text('—');
+        $status.removeClass('alert-info alert-success alert-warning').addClass('alert-info');
+        $statusText.text('Complete Sex, Primary System, Body, Face and Nose to resolve series.');
+        $status.show();
+        return;
+    }
+
+    // Resolve stage code for display.
+    $.post('<?php echo site_url('admin/patientflow/get_medicines_for_visit'); ?>', {
+        visit_id: visitId,
+        gender: sex,
+        concern: concern,
+        primary_system: primarySystem,
+        body_build_id: bod,
+        face_shape_id: fsh,
+        nose_type_id: nos
+    }, function (response) {
+        $sel.empty().append('<option value="">Select Series</option>');
+        if (!response.status || !response.data) {
+            $card.hide();
+            $stage.text('—');
+            $status.removeClass('alert-info alert-success alert-warning').addClass('alert-danger');
+            $statusText.text(response.message || 'Failed to resolve broad area series.');
+            $status.show();
+            return;
+        }
+        var data = response.data;
+        if (data.stage && data.stage.stage_code) {
+            $stage.text(data.stage.stage_code);
+            $('#pf_ct_broad_stage_id').val(data.stage.stage_id || '');
+        } else {
+            $stage.text('—');
+            $('#pf_ct_broad_stage_id').val('');
+        }
+        if (!data.broad_area_series || data.broad_area_series.length === 0) {
+            $card.hide();
+            $status.removeClass('alert-info alert-success alert-warning').addClass('alert-warning');
+            $statusText.text('No broad area series matched for this case.');
+            $status.show();
+            return;
+        }
+        var series = data.broad_area_series;
+        series.forEach(function (s) {
+            $sel.append('<option value="' + s + '">' + s + '</option>');
+        });
+        $('#pf_ct_view_constitution').text(constCode);
+        $card.show();
+        $status.removeClass('alert-danger alert-warning alert-success').addClass('alert-info');
+        $statusText.text('Broad area series resolved.');
+        $status.show();
+    }, 'json').fail(function () {
+        $card.hide();
+        $stage.text('—');
+        $status.removeClass('alert-info alert-success alert-warning').addClass('alert-danger');
+        $statusText.text('Failed to resolve broad area series.');
+        $status.show();
+    });
+}
+// Fetch unique purpose / indication values from medicine_master for the case
+// taking modal selectboxes.
+function pfCtFetchMedicineMasterValues(purposeVal, indicationVal) {
+    var $purposeSel = $('#pf_ct_purpose');
+    var $indicationSel = $('#pf_ct_indication');
+    purposeVal = purposeVal || '';
+    indicationVal = indicationVal || '';
+    $purposeSel.empty().append('<option value="">Select Purpose</option>');
+    $indicationSel.empty().append('<option value="">Select Indication</option>');
+    $.post('<?php echo site_url('admin/patientflow/get_medicine_master_unique_values'); ?>', { field: 'purpose' }, function (resp) {
+        if (resp.status && resp.values) {
+            resp.values.forEach(function (v) {
+                var sel = (v === purposeVal) ? ' selected' : '';
+                $purposeSel.append('<option value="' + v + '"' + sel + '>' + v + '</option>');
+            });
+        }
+    }, 'json');
+    $.post('<?php echo site_url('admin/patientflow/get_medicine_master_unique_values'); ?>', { field: 'indication' }, function (resp) {
+        if (resp.status && resp.values) {
+            resp.values.forEach(function (v) {
+                var sel = (v === indicationVal) ? ' selected' : '';
+                $indicationSel.append('<option value="' + v + '"' + sel + '>' + v + '</option>');
+            });
+        }
+    }, 'json');
+}
+// Fetch medicines for the selected broad area series (grouped by series table).
+function pfCtFetchMedicinesBySeries() {
+    var visitId = $('#pf_ct_broad_visit_id').val();
+    var seriesCode = $('#pf_ct_broad_series').val();
+    var stageId = $('#pf_ct_broad_stage_id').val();
+    var $table = $('#pf_ct_broad_table');
+    var $tbody = $('#pf_ct_broad_table_rows');
+    var $wrapper = $('#pf_ct_broad_table_wrapper');
+    var $status = $('#pf_ct_broad_status');
+    var $statusText = $('#pf_ct_broad_status_text');
+    if (!visitId) {
+        $status.removeClass('alert-info alert-success alert-warning').addClass('alert-danger');
+        $statusText.text('No visit selected.');
+        $status.show();
+        return;
+    }
+    if (!seriesCode) {
+        $status.removeClass('alert-info alert-success alert-warning').addClass('alert-warning');
+        $statusText.text('Please select a broad area series.');
+        $status.show();
+        return;
+    }
+    $status.removeClass('alert-danger alert-warning alert-success').addClass('alert-info');
+    $statusText.text('Fetching medicines for series ' + seriesCode + '…');
+    $status.show();
+    $wrapper.hide();
+    $tbody.empty();
+
+    $.post('<?php echo site_url('admin/patientflow/get_medicines_by_series'); ?>', {
+        visit_id: visitId,
+        series_code: seriesCode,
+        stage_id: stageId
+    }, function (resp) {
+        if (!resp.status) {
+            $status.removeClass('alert-info alert-success alert-warning').addClass('alert-danger');
+            $statusText.text(resp.message || 'Failed to fetch medicines.');
+            $status.show();
+            return;
+        }
+        var data = resp.data || {};
+        var meds = data.medicines || [];
+        if (meds.length === 0) {
+            $status.removeClass('alert-info alert-success alert-danger').addClass('alert-warning');
+            $statusText.text('No medicines found for series ' + seriesCode + '.');
+            $status.show();
+            return;
+        }
+        // Group medicines by series field.
+        var seriesOrder = ['F', 'FA', 'FB', 'FC', 'FD', 'FX', 'E'];
+        var medGrouped = {};
+        meds.forEach(function (m) {
+            var s = m.series || '—';
+            if (!medGrouped[s]) { medGrouped[s] = []; }
+            medGrouped[s].push(m);
+        });
+        var rows = '';
+        var rowNum = 0;
+        seriesOrder.forEach(function (series) {
+            var smeds = medGrouped[series] || [];
+            if (smeds.length === 0) { return; }
+            var seriesLabel = series;
+            if (series === 'FX') { seriesLabel = 'FX (Universal)'; }
+            if (series === 'E') { seriesLabel = 'E (Universal)'; }
+            rows += '<tr style="background:#e9ecef;font-weight:700;"><td colspan="9">Series ' + seriesLabel + '</td></tr>';
+            smeds.forEach(function (m) {
+                rowNum++;
+                rows += '<tr>' +
+                    '<td>' + rowNum + '</td>' +
+                    '<td>' + (m.series || '—') + '</td>' +
+                    '<td><code>' + (m.code || '—') + '</code><div class="small text-muted">' + (m.identity || '') + '</div></td>' +
+                    '<td>' + (m.patient_dose || '—') + '</td>' +
+                    '<td>' + (m.route_method || '—') + '</td>' +
+                    '<td>' + (m.timing || '—') + '</td>' +
+                    '<td>' + (m.frequency || '—') + '</td>' +
+                    '<td>' + (m.duration_text || '—') + '</td>' +
+                    '<td>' + (m.dispensing_qty_ml || '—') + '</td>' +
+                    '</tr>';
+            });
+        });
+        $tbody.html(rows);
+        $wrapper.show();
+        $status.removeClass('alert-info alert-warning alert-danger').addClass('alert-success');
+        $statusText.text(meds.length + ' medicine(s) resolved for series ' + seriesCode + '.');
+        $status.show();
+    }, 'json').fail(function () {
+        $status.removeClass('alert-info alert-success alert-warning').addClass('alert-danger');
+        $statusText.text('Server error while fetching medicines.');
+        $status.show();
+    });
+}
+// Fetch medicines when the user selects a series and clicks Fetch Medicines.
+$(document).on('click', '#pf_ct_fetch_series', function () {
+    pfCtFetchMedicinesBySeries();
+});
+// Refresh / re-resolve broad area series from the Constitution & Concern card.
+$(document).on('click', '#pf_ct_broad_resolve', function () {
+    pfCtFetchBroadSeries();
+});
+// Re-resolve broad area series when Sex, Primary System, or Constitution fields change.
+$(document).on('change', '#pf_ct_sex, #pf_ct_primary_system, #pf_ct_bod1, #pf_ct_fsh1, #pf_ct_nos1', function () {
+    pfCtFetchBroadSeries();
+});
+$(document).on('change', '#pf_ct_sex', pfCtFilterPrimarySystem);
+function pfCtFilterPrimarySystem() {
+    var sex = $('#pf_ct_sex').val() || '';
+    var $sel = $('#pf_ct_primary_system');
+    var $stash = $('#pf_ct_primary_system_stash');
+    if (!$stash.length) {
+        $stash = $('<div id="pf_ct_primary_system_stash" style="display:none;"></div>').appendTo(document.body);
+        $sel.find('option').not('[value=""]').each(function () {
+            $stash.append($(this).clone());
+            $(this).remove();
+        });
+    }
+    var cur = $sel.val() || '';
+    var $ph = $sel.find('option').first().clone();
+    $sel.empty().append($ph);
+    $stash.find('option').each(function () {
+        var $o = $(this);
+        var app = ($o.data('applicability') || '').toString();
+        var show = (app === 'Any')
+            || (sex === 'M' && (app === 'Male/general' || app === 'Male'))
+            || (sex === 'F' && (app === 'Female' || app === 'Female only'));
+        if (show) { $sel.append($o.clone()); }
+    });
+    var $match = $sel.find('option').filter(function () { return $(this).val() === cur; });
+    if (cur !== '' && $match.length) { $sel.val(cur).trigger('change'); } else { $sel.val('').trigger('change'); }
+    if ($sel.hasClass('select2-hidden-accessible')) { $sel.select2('destroy'); }
+    $sel.select2({
+        dropdownParent: $('#pfCaseModal .modal-content'),
+        placeholder: 'Select system / area',
+        allowClear: false,
+        width: '100%'
+    });
+}
 // Input id per posted field; type/description keep their legacy ids.
 function pfCtInputId(name) {
     if (name === 'case_taking_type') { return 'pf_ct_type'; }
     if (name === 'case_taking_description') { return 'pf_ct_desc'; }
     return 'pf_' + name;
 }
+
 function pfCtParse(btn) {
     var ct = $(btn).data('ct') || {};
     if (typeof ct === 'string') { try { ct = JSON.parse(ct); } catch (e) { ct = {}; } }
@@ -2680,7 +3226,15 @@ function pfCtOpenForm(opts) {
     // Column 4: patient's image + personal information.
     pfCtRenderPatientInfo(opts.visit);
     // Patient History: previous visits of this patient.
-    pfCtLoadPatientHistory(opts.patientId || 0);
+    // Resolve patientId from the caller-supplied value, falling back to the
+    // visit's patient record in pfCtPatients when the button's data attribute
+    // is missing or zero.
+    var historyPatientId = opts.patientId || 0;
+    if (!historyPatientId && opts.visit && pfCtPatients && pfCtPatients[opts.visit]) {
+        var p = pfCtPatients[opts.visit];
+        historyPatientId = p.patient_id || p.id || 0;
+    }
+    pfCtLoadPatientHistory(historyPatientId);
     var ct = opts.ct || {};
     for (var i = 0; i < pfCtCols.length; i++) {
         var key = pfCtCols[i];
@@ -2688,14 +3242,21 @@ function pfCtOpenForm(opts) {
         var $el = $('#' + pfCtInputId(key));
         $el.val((v === null || v === undefined) ? '' : v).trigger('change');
     }
+    pfCtFilterPrimarySystem();
     if (!$('#pf_ct_status').val()) { $('#pf_ct_status').val('Open'); } // default workflow status
     $('#pf_ct_notice').addClass('d-none').text('');
     pfCtPreviewCode();
+    // Resolve broad area series when sex / primary system are already set.
+    pfCtFetchBroadSeries();
+    // Populate Purpose / Indication selectboxes from medicine_master (pass saved
+    // values so they re-select after options are loaded).
+    pfCtFetchMedicineMasterValues(ct.ct_purpose || '', ct.ct_indication || '');
     bootstrap.Modal.getOrCreateInstance(document.getElementById('pfCaseModal')).show();
 }
 
 // Fetch and render previous visits of a patient in the Patient History panel.
 function pfCtLoadPatientHistory(patientId) {
+    console.log('Loading patient history for patientId:', patientId);
     var $body = $('#pf_ct_history_body');
     var $rows = $('#pf_ct_history_rows');
     var $table = $('#pf_ct_history_table');
@@ -2770,6 +3331,7 @@ $(document).on('click', '.pf-case-view-btn', function () {
     // Cache the context for the edit button.
     pfCtViewCtx = {
         visit: $btn.data('visit'),
+        patientId: $btn.data('patient-id'),
         patient: $btn.data('patient'),
         patientUuid: $btn.data('patient-uuid'),
         canEdit: String($btn.data('can-edit')) === '1',
@@ -2783,6 +3345,8 @@ $(document).on('click', '.pf-case-view-btn', function () {
     pfCtPut('pf_ctv_desc', ct.case_taking_description);
     var scalar = ['ct_constitution_code', 'ct_sex', 'ct_primary_concern', 'ct_concern_duration', 'ct_primary_system', 'ct_dominant_nature', 'ct_assessment_certainty', 'ct_status', 'ct_review_reason', 'ct_tissue_structure', 'ct_report_info', 'ct_secondary_concerns', 'ct_additional_note', 'ct_previous_treatment', 'ct_programme_suggestion'];
     for (var i = 0; i < scalar.length; i++) { pfCtPut('pf_ctv_' + scalar[i], ct[scalar[i]]); }
+    pfCtPut('pf_ctv_reason', ct.reason);
+    pfCtPut('pf_ctv_reason_fx_e', ct.reason_fx_e);
     function pfCtSlot(pfx) {
         var map = pfCtLookup[pfx] || {};
         var val = ct['ct_' + pfx + '1'];
@@ -2794,6 +3358,47 @@ $(document).on('click', '.pf-case-view-btn', function () {
     pfCtPut('pf_ctv_ct_nos1', pfCtSlot('nos'));
     $('#pf_ctv_by').text($btn.data('by') || '—');
     $('#pf_ctv_at').text($btn.data('at') || '—');
+    var pfLvlNo = $btn.data('level-no') || '';
+    var pfLvlCode = $btn.data('level-code') || '';
+    var pfLvlTitle = $btn.data('level-title') || '';
+    var pfLvlLabel = '';
+    if (pfLvlCode !== '' && pfLvlTitle !== '') {
+        pfLvlLabel = pfLvlCode + ' — ' + pfLvlTitle;
+    } else if (pfLvlCode !== '') {
+        pfLvlLabel = pfLvlCode;
+    } else if (pfLvlTitle !== '') {
+        pfLvlLabel = pfLvlTitle;
+    }
+    $('#pf_ctv_level').text(pfLvlLabel !== '' ? pfLvlLabel : '—');
+    $('#pf_ctv_doctor').text($btn.data('level-doctor') || '—');
+
+    // Fetch prescribed medicines for this visit.
+    var pfMedTbody = $('#pf_ctv_medicines');
+    pfMedTbody.html('<tr><td colspan="4" class="text-muted text-center">Loading…</td></tr>');
+    var pfVisitId = $btn.data('visit');
+    $.post('<?php echo site_url('admin/patientflow/get_visit_medicines_json'); ?>', { visit_id: pfVisitId }, function (resp) {
+        pfMedTbody.empty();
+        var hasMeds = resp && resp.medicines && resp.medicines.length > 0;
+        if (!hasMeds) {
+            pfMedTbody.html('<tr><td colspan="4" class="text-muted text-center">No medicines allotted.</td></tr>');
+            $('#pf_ctv_manage_meds').addClass('d-none').data('visit', '');
+        } else {
+            resp.medicines.forEach(function (m) {
+                var medLabel = (m.code || m.medicine_identity || m.medicine_name || m.medicine_id || '—');
+                var series = m.series || '—';
+                var variant = m.variant || '—';
+                var pharmacy = m.pharmacy_name || '—';
+                var row = $('<tr></tr>');
+                row.append($('<td></td>').text(medLabel));
+                row.append($('<td></td>').text(series));
+                row.append($('<td></td>').text(variant));
+                row.append($('<td></td>').text(pharmacy));
+                pfMedTbody.append(row);
+            });
+            $('#pf_ctv_manage_meds').removeClass('d-none').data('visit', pfVisitId);
+        }
+    }, 'json');
+
     // Only offer the edit action when this row may actually be edited.
     if ($('#pf_ctv_edit').length) {
         $('#pf_ctv_edit').toggle(!!pfCtViewCtx.canEdit);
@@ -2814,9 +3419,33 @@ $(document).on('click', '#pf_ctv_edit', function () {
         pfCtOpenForm({
             isEdit: true,
             visit: ctx.visit,
+            patientId: ctx.patientId,
             patient: ctx.patient,
             patientUuid: ctx.patientUuid,
             ct: ctx.ct,
+        });
+    }, 250);
+});
+
+/* "Manage Medicines" in the View Case Taking modal ->
+   close the view and open the medicine selection modal. */
+$(document).on('click', '#pf_ctv_manage_meds', function () {
+    var $btn = $(this);
+    var visitId = $btn.data('visit');
+    if (!visitId) { return; }
+    var viewModal = bootstrap.Modal.getInstance(document.getElementById('pfCaseViewModal'));
+    if (viewModal) { viewModal.hide(); }
+    setTimeout(function () {
+        if (!pfCtViewCtx) { return; }
+        pfOpenMedSelect({
+            visitId: visitId,
+            patientId: pfCtViewCtx.patientId,
+            patient: pfCtViewCtx.patient,
+            patientUuid: pfCtViewCtx.patientUuid,
+            ct: pfCtViewCtx.ct,
+            storedSeries: pfCtViewCtx.ct.broad_area_series || '',
+            storedReason: pfCtViewCtx.ct.reason || '',
+            storedReasonFxE: pfCtViewCtx.ct.reason_fx_e || ''
         });
     }, 250);
 });
@@ -2841,6 +3470,10 @@ $(document).on('click', '#pf_ct_save', function () {
     pfCtNeed('pf_ct_bod1', 'Body Type');
     pfCtNeed('pf_ct_fsh1', 'Face Type');
     pfCtNeed('pf_ct_nos1', 'Nose Type');
+    // Broad Area Series is required when the series card is visible (resolved).
+    if ($('#pf_ct_broad_series_card').is(':visible')) {
+        pfCtNeed('pf_ct_broad_series', 'Broad Area Series');
+    }
     var certainty = $('#pf_ct_assessment_certainty').val() || '';
     var ctStatus = $('#pf_ct_status').val() || '';
     if (!certainty) { missing.push('Assessment certainty'); }
@@ -2856,12 +3489,17 @@ $(document).on('click', '#pf_ct_save', function () {
     for (var i = 0; i < pfCtCols.length; i++) {
         payload[pfCtCols[i]] = $('#' + pfCtInputId(pfCtCols[i])).val();
     }
+    payload.broad_area_series = $('#pf_ct_broad_series').val() || '';
     var $btn = $(this).prop('disabled', true);
     $.post('<?php echo site_url('admin/patientflow/save_case_taking'); ?>', payload,
         function (response) {
             $btn.prop('disabled', false);
             if (response.status) {
-                successMsg(response.message);
+                var msg = response.message;
+                if ((response.medicines_saved || 0) > 0 || (response.medicines_skipped || 0) > 0) {
+                    msg += ' (' + response.medicines_saved + ' locked medicine(s) auto-prescribed, ' + response.medicines_skipped + ' skipped).';
+                }
+                successMsg(msg);
                 var modalEl = document.getElementById('pfCaseModal');
                 bootstrap.Modal.getInstance(modalEl).hide();
                 setTimeout(function () { window.location.reload(); }, 900);
@@ -2928,6 +3566,7 @@ function pfMsResolveMedicines() {
         var stCode = (data.stage && data.stage.stage_code) ? data.stage.stage_code : '—';
         var stId = (data.stage && data.stage.stage_id) ? data.stage.stage_id : '';
         $('#pf_ms_view_stage').text(stCode);
+        $('#pf_ms_pi_stage').text(stCode);
         $('#pf_ms_stage_id').val(stId);
 
         // Populate Broad Area Series selectbox (do NOT auto-fetch medicines;
@@ -2940,16 +3579,32 @@ function pfMsResolveMedicines() {
             broadSeries.forEach(function (s) {
                 $seriesSel.append('<option value="' + s + '">' + s + '</option>');
             });
-            $seriesCard.show();
+            // Keep the series card hidden; medicines are fetched automatically
+            // when a stored series exists.
         } else {
             $seriesCard.hide();
+        }
+
+        // Preselect the previously saved broad area series and auto-fetch
+        // its medicines so already-assigned checkboxes show pre-checked.
+        // (Series card stays hidden; medicines are fetched automatically.)
+        var pfPresel = window.pfMsPreselectSeries || '';
+        if (pfPresel !== '' && $seriesSel.find('option[value="' + pfPresel + '"]').length > 0) {
+            $seriesSel.val(pfPresel);
+            setTimeout(function () {
+                $('#pf_ms_fetch_series').click();
+            }, 50);
         }
 
         // Reset table & status
         $('#pf_med_select_table_wrapper').hide();
         $('#pf_med_select_table_rows').empty();
         $('#pf_med_select_status').removeClass('alert-info alert-danger alert-warning').addClass('alert-info');
-        $('#pf_med_select_text').text('Broad area series resolved. Select a series and click Fetch Medicines.');
+        if (pfPresel !== '') {
+            $('#pf_med_select_text').text('Fetching medicines for series ' + pfPresel + '…');
+        } else {
+            $('#pf_med_select_text').text('Broad area series resolved. Select a series and click Fetch Medicines.');
+        }
         $('#pf_ms_resolve').show();
         }, 'json').fail(function () {
             $('#pf_ms_resolve').prop('disabled', false).html('<i class="fas fa-sync-alt me-1"></i> Refresh').show();
@@ -3024,7 +3679,7 @@ function pfMsFetchBySeries() {
             if (series === 'FX') { seriesLabel = 'FX (Universal)'; }
             if (series === 'E') { seriesLabel = 'E (Universal)'; }
             rows += '<tr style="background:#e9ecef;font-weight:700;">' +
-                '<td colspan="9">Series ' + seriesLabel + '</td>' +
+                '<td colspan="10">Series ' + seriesLabel + '</td>' +
                 '</tr>';
 
             smeds.forEach(function (m) {
@@ -3072,32 +3727,91 @@ function pfMsFetchBySeries() {
     });
 }
 
-// Toggle reason textarea visibility when any FX/E medicine checkbox is checked/unchecked
+// Toggle reason textarea visibility when any medicine checkbox is checked/unchecked
 $(document).on('change', '#pf_med_select_table_rows input.pf_med_checkbox', function () {
+    // Count total F-series (non-FX/E) medicines and checked ones
+    var totalRegular = $('#pf_med_select_table_rows input.pf_med_checkbox').filter(function () {
+        var s = $(this).data('series');
+        return s !== 'FX' && s !== 'E';
+    }).length;
+    var checkedRegular = $('#pf_med_select_table_rows input.pf_med_checkbox:checked').filter(function () {
+        var s = $(this).data('series');
+        return s !== 'FX' && s !== 'E';
+    }).length;
     var hasUniversal = $('#pf_med_select_table_rows input.pf_med_checkbox:checked').filter(function () {
         return $(this).data('series') === 'FX' || $(this).data('series') === 'E';
     }).length > 0;
-    if (hasUniversal) {
+
+    // General reason to change - show when NOT all F-series medicines are checked
+    // (i.e., at least one F-series medicine has been unchecked from the locked state)
+    var hasRegularChecked = (totalRegular > 0 && checkedRegular < totalRegular);
+
+    if (hasRegularChecked) {
         $('#pf_ms_reason_wrapper').removeClass('d-none');
         $('#pf_ms_reason').prop('required', true);
     } else {
         $('#pf_ms_reason_wrapper').addClass('d-none');
-        $('#pf_ms_reason').prop('required', false).val('');
+        $('#pf_ms_reason').prop('required', false);
+        // Only clear if textarea is empty - preserve pre-filled saved values
+        if ($('#pf_ms_reason').val().trim() === '') {
+            $('#pf_ms_reason').val('');
+        }
+    }
+
+    // FX/E specific reason - show only when FX/E medicine is checked
+    if (hasUniversal) {
+        $('#pf_ms_reason_fx_e_wrapper').removeClass('d-none');
+        $('#pf_ms_reason_fx_e').prop('required', true);
+    } else {
+        $('#pf_ms_reason_fx_e_wrapper').addClass('d-none');
+        $('#pf_ms_reason_fx_e').prop('required', false);
+        // Only clear if textarea is empty - preserve pre-filled saved values
+        if ($('#pf_ms_reason_fx_e').val().trim() === '') {
+            $('#pf_ms_reason_fx_e').val('');
+        }
     }
 });
 
-// Also toggle on modal open if pre-checked medicines include FX/E
+// Also toggle on modal open if pre-checked medicines exist
 $(document).on('shown.bs.modal', '#pfMedSelectModal', function () {
     setTimeout(function () {
+        var totalRegular = $('#pf_med_select_table_rows input.pf_med_checkbox').filter(function () {
+            var s = $(this).data('series');
+            return s !== 'FX' && s !== 'E';
+        }).length;
+        var checkedRegular = $('#pf_med_select_table_rows input.pf_med_checkbox:checked').filter(function () {
+            var s = $(this).data('series');
+            return s !== 'FX' && s !== 'E';
+        }).length;
         var hasUniversal = $('#pf_med_select_table_rows input.pf_med_checkbox:checked').filter(function () {
             return $(this).data('series') === 'FX' || $(this).data('series') === 'E';
         }).length > 0;
-        if (hasUniversal) {
+
+        // General reason to change - show when NOT all F-series medicines are checked
+        var hasRegularChecked = (totalRegular > 0 && checkedRegular < totalRegular);
+
+        if (hasRegularChecked) {
             $('#pf_ms_reason_wrapper').removeClass('d-none');
             $('#pf_ms_reason').prop('required', true);
         } else {
             $('#pf_ms_reason_wrapper').addClass('d-none');
-            $('#pf_ms_reason').prop('required', false).val('');
+            $('#pf_ms_reason').prop('required', false);
+            // Only clear if textarea is empty - preserve pre-filled saved values
+            if ($('#pf_ms_reason').val().trim() === '') {
+                $('#pf_ms_reason').val('');
+            }
+        }
+
+        if (hasUniversal) {
+            $('#pf_ms_reason_fx_e_wrapper').removeClass('d-none');
+            $('#pf_ms_reason_fx_e').prop('required', true);
+        } else {
+            $('#pf_ms_reason_fx_e_wrapper').addClass('d-none');
+            $('#pf_ms_reason_fx_e').prop('required', false);
+            // Only clear if textarea is empty - preserve pre-filled saved values
+            if ($('#pf_ms_reason_fx_e').val().trim() === '') {
+                $('#pf_ms_reason_fx_e').val('');
+            }
         }
     }, 100);
 });
@@ -3133,19 +3847,35 @@ function pfSavePrescription(medId, series, variant) {
     });
 }
 
-/* Open Medicine Selection Modal */
-$(document).on('click', '.pf-med-btn', function () {
+/* Open Medicine Selection Modal for a given visit. */
+function pfOpenMedSelect(opts) {
     var $modal = $('#pfMedSelectModal');
     if ($modal.parent()[0] && $modal.parent()[0] !== document.body) {
         $modal.appendTo('body');
     }
 
-    var visitId = $(this).data('visit');
-    var patientId = $(this).data('patient-id');
-    var patient = $(this).data('patient');
-    var patientUuid = $(this).data('patient-uuid');
-    var ct = pfCtParse(this);
+    var visitId = opts.visitId;
+    var patientId = opts.patientId || 0;
+    var patient = opts.patient || '';
+    var patientUuid = opts.patientUuid || '';
+    var ct = opts.ct || {};
     pfMedVisitId = visitId;
+
+    // Stored visit-level broad area series + FX/E reason (if previously saved).
+    var pfStoredSeries = opts.storedSeries || '';
+    var pfStoredReason = opts.storedReason || '';
+    var pfStoredReasonFxE = opts.storedReasonFxE || '';
+    if (pfStoredReason !== '') {
+        console.log('Pre-filling reason: ' + pfStoredReason);
+        $('#pf_ms_reason').val(pfStoredReason);
+        $('#pf_ms_reason_wrapper').removeClass('d-none');
+        $('#pf_ms_reason').prop('required', true);
+    }
+    if (pfStoredReasonFxE !== '') {
+        $('#pf_ms_reason_fx_e').val(pfStoredReasonFxE);
+        $('#pf_ms_reason_fx_e_wrapper').removeClass('d-none');
+        $('#pf_ms_reason_fx_e').prop('required', true);
+    }
 
     $('#pf_ms_visit_id').val(visitId);
     $('#pf_ms_patient_uuid').val(patientUuid);
@@ -3162,6 +3892,8 @@ $(document).on('click', '.pf-med-btn', function () {
     $('#pf_ms_pi_allergies').text(p.known_allergies || '—');
     $('#pf_ms_constitution_code').text((ct && ct.ct_constitution_code) ? ct.ct_constitution_code : '—');
     $('#pf_ms_variant_badge').text('—');
+    $('#pf_ms_pi_purpose').text((ct && ct.ct_purpose) ? ct.ct_purpose : '—');
+    $('#pf_ms_pi_indication').text((ct && ct.ct_indication) ? ct.ct_indication : '—');
 
     // Right Column: Display saved Constitution Code and Concern in text
     var concernVal = (ct && ct.ct_primary_concern) ? ct.ct_primary_concern : '';
@@ -3204,10 +3936,70 @@ $(document).on('click', '.pf-med-btn', function () {
     $('#pf_med_select_status').removeClass('alert-danger alert-warning alert-success').addClass('alert-info');
     $('#pf_med_select_text').text('Resolving medicines...');
 
+    // Remember stored series so pfMsResolveMedicines can preselect it + auto-fetch.
+    window.pfMsPreselectSeries = pfStoredSeries;
+
     // Automatically resolve medicines for this visit
     pfMsResolveMedicines();
 
     bootstrap.Modal.getOrCreateInstance(document.getElementById('pfMedSelectModal')).show();
+}
+
+/* Open Medicine Selection Modal */
+$(document).on('click', '.pf-med-btn', function () {
+    pfOpenMedSelect({
+        visitId: $(this).data('visit'),
+        patientId: $(this).data('patient-id'),
+        patient: $(this).data('patient'),
+        patientUuid: $(this).data('patient-uuid'),
+        ct: pfCtParse(this),
+        storedSeries: $(this).data('broad-area-series') || '',
+        storedReason: $(this).data('reason') || '',
+        storedReasonFxE: $(this).data('reason-fx-e') || ''
+    });
+});
+
+// Open Medicine Approval modal from action column button
+$(document).on('click', '.pf-medicine-approval-btn', function () {
+    var visitId = $(this).data('visit');
+    var patient = $(this).data('patient');
+    var currentStatus = $(this).data('current-status') || 'pending';
+    $('#pf_ma_visit_id').val(visitId);
+    $('#pf_ma_patient').text(patient || '—');
+    $('#pf_ma_status_label').text(currentStatus.charAt(0).toUpperCase() + currentStatus.slice(1));
+    $('#pf_ma_remarks').val('');
+    $('#pf_ma_notice').addClass('d-none').text('');
+    var modalEl = document.getElementById('pfMedicineApprovalModal');
+    if (modalEl) { bootstrap.Modal.getOrCreateInstance(modalEl, { backdrop: 'static', keyboard: false }).show(); }
+});
+
+// Submit medicine approval (approve or reject) from modal
+$(document).on('click', '#pf_ma_approve_btn, #pf_ma_reject_btn', function () {
+    var $btn = $(this);
+    var action = $btn.data('action'); // 'approve' or 'reject'
+    var visitId = $('#pf_ma_visit_id').val();
+    var remarks = $('#pf_ma_remarks').val().trim();
+    if (!visitId) {
+        errorMsg('No visit selected.');
+        return;
+    }
+    if (!action) {
+        errorMsg('Invalid action.');
+        return;
+    }
+    $btn.prop('disabled', true).html('<i class="fa fa-circle-o-notch fa-spin"></i>');
+    $.post('<?php echo site_url('admin/patientflow/medicine_approval'); ?>/' + visitId + '/' + action, { remarks: remarks }, function (response) {
+        $btn.prop('disabled', false);
+        if (response.status) {
+            successMsg(response.message || 'Medicine approval updated.');
+            var modalEl = document.getElementById('pfMedicineApprovalModal');
+            if (modalEl) { bootstrap.Modal.getInstance(modalEl).hide(); }
+            setTimeout(function () { window.location.reload(); }, 600);
+        } else {
+            errorMsg(response.message || 'Failed to update medicine approval.');
+            $('#pf_ma_notice').removeClass('d-none').text(response.message || 'Failed to update medicine approval.');
+        }
+    }, 'json');
 });
 
 // Resolve medicines button
@@ -3224,12 +4016,10 @@ $(document).on('click', '#pf_ms_save', function () {
         return;
     }
     var checked = [];
-    var hasUniversal = false;
     var broadAreaSeries = $('#pf_ms_broad_series').val();
     $('#pf_med_select_table_rows input.pf_med_checkbox:checked').each(function () {
         var $cb = $(this);
         var series = $cb.data('series');
-        if (series === 'FX' || series === 'E') { hasUniversal = true; }
         checked.push({
             medicine_id: parseInt($cb.data('med-id')),
             series: series,
@@ -3242,22 +4032,37 @@ $(document).on('click', '#pf_ms_save', function () {
         errorMsg('Please select at least one medicine.');
         return;
     }
-    // If any FX/E medicine is checked, reason is required.
-    if (hasUniversal) {
-        var reason = $('#pf_ms_reason').val().trim();
-        if (reason === '') {
-            errorMsg('Please enter a reason for prescribing FX/E medicine.');
-            $('#pf_ms_reason').focus();
-            return;
-        }
-        checked.forEach(function (c) {
-            c.reason = reason;
-        });
+    // General reason to change - required only when visible (i.e., some F-series medicines are unchecked)
+    var reasonGeneral = $('#pf_ms_reason').val().trim();
+    if (!$('#pf_ms_reason_wrapper').hasClass('d-none') && reasonGeneral === '') {
+        errorMsg('Please enter a reason for prescribing medicine.');
+        $('#pf_ms_reason').focus();
+        return;
     }
+    // FX/E specific reason - required only when visible (i.e., some FX/E medicine is checked)
+    var hasUniversal = false;
+    var reasonFXE = $('#pf_ms_reason_fx_e').val().trim();
+    checked.forEach(function (c) {
+        c.reason = reasonGeneral;
+        if (c.series === 'FX' || c.series === 'E') {
+            hasUniversal = true;
+        }
+    });
+    if (!$('#pf_ms_reason_fx_e_wrapper').hasClass('d-none') && reasonFXE === '') {
+        errorMsg('Please enter a reason for prescribing FX/E medicine.');
+        $('#pf_ms_reason_fx_e').focus();
+        return;
+    }
+    checked.forEach(function (c) {
+        if (c.series === 'FX' || c.series === 'E') {
+            c.reason = reasonFXE;
+        }
+    });
     $('#pf_ms_save').prop('disabled', true).html('<i class="fa fa-spinner fa-spin me-1"></i> Saving...');
     $.post('<?php echo site_url('admin/patientflow/save_prescriptions_bulk'); ?>', {
         visit_id: visitId,
         broad_area_series: broadAreaSeries,
+        updated_by: pfStaffId,
         medicines: JSON.stringify(checked)
     }, function (response) {
         $('#pf_ms_save').prop('disabled', false).html('<i class="fa fa-check-circle"></i> Save Selected');
@@ -3804,10 +4609,81 @@ $(document).on('click', '.generatebill', function() {
             var modal = new bootstrap.Modal(document.getElementById('programmeBillModal'));
             modal.show();
         },
-        error: function() {
-            $btn.btnReset();
-            alert('Unable to load programme bill details for this visit.');
+            error: function() {
+                $btn.btnReset();
+                alert('Unable to load programme bill details for this visit.');
+            }
+    });
+});
+
+// Pharmacy Dispatch: mark paid visit as completed and close its token.
+$(document).on('click', '.pf-dispatch-pharmacy', function () {
+    var $btn = $(this);
+    var visitId = $btn.data('visit-id');
+    if (!visitId) {
+        errorMsg('Invalid visit.');
+        return;
+    }
+    if (!confirm('Dispatch this patient from pharmacy?\nThis will mark the visit as completed and close the token.')) {
+        return;
+    }
+    $btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin me-1"></i> Dispatching...');
+    $.post('<?php echo site_url('admin/patientflow/dispatch_pharmacy/'); ?>' + visitId, function (res) {
+        $btn.prop('disabled', false).html('<i class="fas fa-truck-medical"></i> Pharmacy Dispatch');
+        if (res && res.status) {
+            successMsg(res.message || 'Pharmacy dispatched.');
+            setTimeout(function () { window.location.reload(); }, 500);
+        } else {
+            errorMsg(res && res.message ? res.message : 'Failed to dispatch.');
         }
+    }, 'json').fail(function () {
+        $btn.prop('disabled', false).html('<i class="fas fa-truck-medical"></i> Pharmacy Dispatch');
+        errorMsg('Server error while dispatching.');
+    });
+});
+
+// Collect Charge: mark patient charge as paid via Cash / Online / Razorpay.
+$(document).on('click', '.pf-collect-charge', function () {
+    var visitId = $(this).data('visit-id');
+    if (!visitId) {
+        errorMsg('Invalid visit.');
+        return;
+    }
+    var chargeAmount = $(this).data('charge-amount') || 0;
+    if (chargeAmount <= 0) {
+        errorMsg('No charge amount due for this visit.');
+        return;
+    }
+    // Redirect to the charge collection page (same pattern as billing payment page).
+    window.location.href = '<?php echo site_url('admin/patientflow/charge_pay/'); ?>' + visitId;
+});
+
+// Mark Charge as Paid: mark an existing charge reference as paid.
+$(document).on('click', '.pf-mark-charge-paid', function () {
+    var $btn = $(this);
+    var visitId = $btn.data('visit-id');
+    if (!visitId) {
+        errorMsg('Invalid visit.');
+        return;
+    }
+    if (!confirm('Mark this charge as paid?')) {
+        return;
+    }
+    $btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin me-1"></i> Marking...');
+    $.post('<?php echo site_url('admin/patientflow/collect_charge/'); ?>' + visitId, {
+        action: 'mark_paid',
+        payment_mode: 'Cash'
+    }, function (res) {
+        $btn.prop('disabled', false).html('<i class="fas fa-check-circle"></i> Charge Mark as Paid');
+        if (res && res.status) {
+            successMsg(res.message || 'Charge marked as paid.');
+            setTimeout(function () { window.location.reload(); }, 500);
+        } else {
+            errorMsg(res && res.message ? res.message : 'Failed to mark charge as paid.');
+        }
+    }, 'json').fail(function () {
+        $btn.prop('disabled', false).html('<i class="fas fa-check-circle"></i> Charge Mark as Paid');
+        errorMsg('Server error while marking charge as paid.');
     });
 });
 
@@ -3946,7 +4822,144 @@ $(document).on('click', '.pf-generate-pharmacy-bill', function () {
     });
 });
 
+/* QR Payment Modal: open the QR code page inside a modal instead of a new tab. */
+$(document).on('click', '.pf-open-qr-modal', function () {
+    var visitId = $(this).data('visit-id');
+    if (!visitId) { return; }
+    var $modal = $('#pfQrPaymentModal');
+    var $body = $('#pfQrPaymentModalBody');
+    $body.html('<div class="text-center py-4"><i class="fas fa-circle-notch fa-spin fa-2x text-muted mb-2"></i><div class="text-muted small">Loading QR code...</div></div>');
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('pfQrPaymentModal')).show();
+    $.ajax({
+        url: '<?php echo site_url('admin/patientflow/generate_qr_code/'); ?>' + visitId,
+        type: 'GET',
+        dataType: 'json',
+        success: function (resp) {
+        if (!resp || !resp.status || !resp.qr_code_image) {
+            $body.html('<div class="text-center py-4 text-danger"><i class="fa fa-exclamation-circle fa-2x mb-2"></i><div class="text-danger small">' + (resp && resp.message ? resp.message : 'Failed to load QR code.') + '</div></div>');
+            return;
+        }
+        var currency = resp.currency || '';
+        var amount = (parseFloat(resp.total_amount) || 0).toFixed(2);
+        var html = '' +
+            '<div class="container-fluid px-2 py-2 text-center">' +
+            '  <div class="mb-3">' +
+            '    <div class="pay-row"><span class="lbl">Amount (' + currency + ')</span><span class="val fw-bold fs-4">' + currency + ' ' + amount + '</span></div>' +
+            '  </div>' +
+            '  <div id="qr-display" class="mb-3">' +
+            '    <img id="qr-image" src="' + resp.qr_code_image + '" alt="QR Code" style="height: 550px; max-width: 100%; border: 1px solid #ddd; padding: 12px; background: #fff;" onerror="this.style.display=\'none\'; document.getElementById(\'qr-fallback\').style.display=\'block\';">' +
+            '    <div id="qr-fallback" style="display:none;"><div class="alert alert-info"><i class="fa fa-info-circle me-1"></i> QR image unavailable. <br><a href="' + resp.qr_short_url + '" target="_blank">Open QR link</a></div></div>' +
+            '  </div>' +
+            '  <div id="check-status" class="mb-3 text-muted small"></div>' +
+            '  <div class="sh-pay-actions mt-4">' +
+            '    <button type="button" id="btn-check-payment" class="btn btn-primary w-100 mb-2" data-visit-id="' + resp.visit_id + '" data-verify-url="' + '<?php echo base_url('admin/patientflow/verify_qr_payment/'); ?>' + resp.visit_id + '" data-interval="5000" data-max-attempts="12"><i class="fa fa-search me-1"></i>Check Payment</button>' +
+            '  </div>' +
+            '</div>';
+        $body.html(html);
+    },
+    error: function () {
+        $body.html('<div class="text-center py-4 text-danger"><i class="fa fa-exclamation-circle fa-2x mb-2"></i><div class="text-danger small">Failed to load QR code.</div></div>');
+    }
+});
+
+/* QR Payment Check Payment handler (modal context) */
+$(document).on('click', '#btn-check-payment', function () {
+    var $btn = $(this);
+    if ($btn.prop('disabled')) { return; }
+    var visitId = $btn.data('visit-id');
+    var verifyUrl = $btn.data('verify-url');
+    var interval = parseInt($btn.data('interval')) || 5000;
+    var maxAttempts = parseInt($btn.data('max-attempts')) || 12;
+    var attempts = 0;
+    var timer = null;
+    var $status = $('#check-status');
+
+    function startPolling() {
+        $btn.prop('disabled', true).find('i').addClass('fa-spin');
+        checkOnce();
+        timer = setInterval(checkOnce, interval);
+    }
+
+    function stopPolling() {
+        if (timer) { clearInterval(timer); timer = null; }
+        $btn.prop('disabled', false).find('i').removeClass('fa-spin');
+    }
+
+    function checkOnce() {
+        attempts++;
+        $.ajax({
+            url: verifyUrl,
+            type: 'get',
+            dataType: 'json',
+            success: function (res) {
+                if (res && res.paid === true) {
+                    stopPolling();
+                    $status.removeClass('text-muted text-warning').addClass('text-success')
+                        .html('<i class="fa fa-check-circle me-1"></i>' + (res.message || 'Payment verified.'));
+                    $btn.prop('disabled', true);
+                    setTimeout(function () {
+                        window.location.assign('<?php echo base_url('admin/patientflow'); ?>?paid=1');
+                    }, 1500);
+                } else if (res && res.status === false) {
+                    stopPolling();
+                    $status.removeClass('text-muted text-success').addClass('text-warning')
+                        .html('<i class="fa fa-exclamation-triangle me-1"></i>' + (res.message || 'Verification failed.'));
+                } else {
+                    $status.removeClass('text-success text-warning').addClass('text-muted')
+                        .html('<i class="fa fa-clock me-1"></i>' + (res && res.message ? res.message : 'Waiting for payment...'));
+                    if (attempts >= maxAttempts) {
+                        stopPolling();
+                        $status.removeClass('text-muted').addClass('text-warning')
+                            .html('<i class="fa fa-exclamation-triangle me-1"></i> Payment not received yet. Try again or use Razorpay Checkout.');
+                    }
+                }
+            },
+            error: function () {
+                if (attempts >= maxAttempts) {
+                    stopPolling();
+                    $status.removeClass('text-muted').addClass('text-warning')
+                        .html('<i class="fa fa-exclamation-triangle me-1"></i> Could not verify payment.');
+                }
+            }
+        });
+    }
+
+    $btn.on('click', function () {
+        if ($btn.prop('disabled')) return;
+        startPolling();
+    });
+
+    startPolling();
+});
+
+});  // close pf-open-qr-modal handler
+
 </script>
+
+<!-- ===== QR Payment Modal ===== -->
+<div class="modal fade sh-modal sh-modal-lg sh-modal-accent" id="pfQrPaymentModal" tabindex="-1" aria-labelledby="pfQrPaymentModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg" role="document">
+        <div class="modal-content">
+            <div class="modal-header bg-primary text-white">
+                <h5 class="modal-title" id="pfQrPaymentModalLabel">
+                    <i class="fa fa-qrcode me-2"></i><?php echo $this->lang->line('qr_payment') ?: 'QR Payment'; ?>
+                </h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body p-0" id="pfQrPaymentModalBody">
+                <div class="text-center py-4">
+                    <i class="fas fa-circle-notch fa-spin fa-2x text-muted mb-2"></i>
+                    <div class="text-muted small">Loading QR code...</div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">
+                    <?php echo $this->lang->line('close') ?: 'Close'; ?>
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
 
 <!-- ===== Dispense Medicines Modal ===== -->
 <div class="modal fade" id="pfDispenseModal" tabindex="-1" role="dialog" aria-labelledby="pfDispenseModalLabel" aria-hidden="true">

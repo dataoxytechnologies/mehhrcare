@@ -90,6 +90,32 @@ class Patientflow_model extends CI_Model
             if (!$this->db->field_exists('payment_mode', 'patient_flow_visits')) {
                 $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `payment_mode` VARCHAR(20) NULL DEFAULT NULL COMMENT 'Cash | Online | Razorpay — how the programme bill was settled' AFTER `cash_received`");
             }
+            // Charge collection fields: amount to collect, status, mode, collector.
+            if (!$this->db->field_exists('charge_amount', 'patient_flow_visits')) {
+                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `charge_amount` DECIMAL(12,2) NULL DEFAULT NULL COMMENT 'charge amount to collect from patient' AFTER `payment_mode`");
+            }
+            // Charge reference: generated on cash payment, similar to billing_reference.
+            if (!$this->db->field_exists('charge_reference', 'patient_flow_visits')) {
+                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `charge_reference` VARCHAR(50) NULL DEFAULT NULL COMMENT 'charge reference generated on cash payment' AFTER `charge_amount`");
+            }
+            if (!$this->db->field_exists('charge_status', 'patient_flow_visits')) {
+                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `charge_status` VARCHAR(20) NOT NULL DEFAULT 'pending' COMMENT 'pending | paid' AFTER `charge_amount`");
+            }
+            if (!$this->db->field_exists('charge_payment_mode', 'patient_flow_visits')) {
+                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `charge_payment_mode` VARCHAR(20) NULL DEFAULT NULL COMMENT 'Cash | Online | Razorpay — how the charge was settled' AFTER `charge_status`");
+            }
+            if (!$this->db->field_exists('charge_collected_at', 'patient_flow_visits')) {
+                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `charge_collected_at` DATETIME NULL DEFAULT NULL COMMENT 'when the charge was collected' AFTER `charge_payment_mode`");
+            }
+            if (!$this->db->field_exists('charge_collected_by', 'patient_flow_visits')) {
+                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `charge_collected_by` INT(11) NULL DEFAULT NULL COMMENT '-> staff.id who collected the charge' AFTER `charge_collected_at`");
+            }
+            // Razorpay QR code id for UPI QR payments (programme bill / charge).
+            // Populated by generate_qr_code() / verify_qr_payment(); used to poll
+            // Razorpay /v1/qr_codes/:id for payment status.
+            if (!$this->db->field_exists('razorpay_qr_code_id', 'patient_flow_visits')) {
+                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `razorpay_qr_code_id` VARCHAR(100) NULL DEFAULT NULL COMMENT 'Razorpay QR code id (upi_qr) for payment verification' AFTER `charge_collected_by`");
+            }
             // Programme status: enroll | declined | deferred.
             // Only a staff whose level has can_change_programme_status may change it.
             if (!$this->db->field_exists('programme_status', 'patient_flow_visits')) {
@@ -151,6 +177,18 @@ class Patientflow_model extends CI_Model
             if (!$this->db->field_exists('can_generate_pharmacy_bill', 'patient_flow_levels')) {
                 $this->db->query("ALTER TABLE `patient_flow_levels` ADD COLUMN `can_generate_pharmacy_bill` TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'staff owning this level may generate and print pharmacy bills' AFTER `generate_bill`");
             }
+            // 11) Show patient history permission
+            if (!$this->db->field_exists('show_patient_history', 'patient_flow_levels')) {
+                $this->db->query("ALTER TABLE `patient_flow_levels` ADD COLUMN `show_patient_history` TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'staff owning this level may view patient history' AFTER `generate_bill`");
+            }
+            // 12) Collect patient charge permission
+            if (!$this->db->field_exists('can_collect_charge', 'patient_flow_levels')) {
+                $this->db->query("ALTER TABLE `patient_flow_levels` ADD COLUMN `can_collect_charge` TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'staff owning this level may collect patient charge' AFTER `show_patient_history`");
+            }
+            // 13) Medicine approval permission
+            if (!$this->db->field_exists('can_medicine_approval', 'patient_flow_levels')) {
+                $this->db->query("ALTER TABLE `patient_flow_levels` ADD COLUMN `can_medicine_approval` TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'staff owning this level may approve/reject medicines prescribed by another senior' AFTER `can_collect_charge`");
+            }
         }
         // 6) Level permission: staff whose role owns a level with this flag
         //    may generate an invoice number for a visit.
@@ -168,6 +206,10 @@ class Patientflow_model extends CI_Model
             }
             if (!$this->db->field_exists('invoice_no_at', 'patient_flow_visits')) {
                 $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `invoice_no_at` DATETIME NULL DEFAULT NULL AFTER `invoice_no`");
+            }
+            // Medicine approval status on the visit (set by 2nd senior doctor).
+            if (!$this->db->field_exists('medicine_approval_status', 'patient_flow_visits')) {
+                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `medicine_approval_status` VARCHAR(20) NOT NULL DEFAULT 'pending' COMMENT 'pending | approved | rejected — medicine approval status' AFTER `invoice_no_at`");
             }
         }
 
@@ -231,10 +273,13 @@ class Patientflow_model extends CI_Model
         // Add reason and broad_area_series columns to patient_flow_visits for prescription tracking
         if ($this->db->table_exists('patient_flow_visits')) {
             if (!$this->db->field_exists('reason', 'patient_flow_visits')) {
-                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `reason` VARCHAR(255) NULL DEFAULT NULL COMMENT 'Reason for prescribing FX/E medicines' AFTER `is_active`");
+                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `reason` VARCHAR(255) NULL DEFAULT NULL COMMENT 'Reason for prescribing medicines' AFTER `is_active`");
+            }
+            if (!$this->db->field_exists('reason_fx_e', 'patient_flow_visits')) {
+                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `reason_fx_e` VARCHAR(255) NULL DEFAULT NULL COMMENT 'Reason for prescribing FX/E medicines' AFTER `reason`");
             }
             if (!$this->db->field_exists('broad_area_series', 'patient_flow_visits')) {
-                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `broad_area_series` VARCHAR(100) NULL DEFAULT NULL COMMENT 'Selected broad area series code' AFTER `reason`");
+                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `broad_area_series` VARCHAR(100) NULL DEFAULT NULL COMMENT 'Selected broad area series code' AFTER `reason_fx_e`");
             }
         }
 
@@ -697,12 +742,21 @@ class Patientflow_model extends CI_Model
                 `name_hidden` TINYINT(1) NOT NULL DEFAULT 1,
                 `is_active` TINYINT(1) NOT NULL DEFAULT 1,
                 `stock_deducted` TINYINT(1) NOT NULL DEFAULT 0,
+                `updated_by` INT NULL DEFAULT NULL,
+                `updated_at` DATETIME NULL DEFAULT NULL,
                 PRIMARY KEY (`id`)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3");
         }
         // Add stock_deducted column if missing (existing installations)
         if ($this->db->table_exists('patient_flow_prescription') && !$this->db->field_exists('stock_deducted', 'patient_flow_prescription')) {
             $this->db->query("ALTER TABLE `patient_flow_prescription` ADD COLUMN `stock_deducted` TINYINT(1) NOT NULL DEFAULT 0 AFTER `is_active`");
+        }
+        // Add updated_by / updated_at columns if missing (existing installations)
+        if ($this->db->table_exists('patient_flow_prescription') && !$this->db->field_exists('updated_by', 'patient_flow_prescription')) {
+            $this->db->query("ALTER TABLE `patient_flow_prescription` ADD COLUMN `updated_by` INT NULL DEFAULT NULL AFTER `stock_deducted`");
+        }
+        if ($this->db->table_exists('patient_flow_prescription') && !$this->db->field_exists('updated_at', 'patient_flow_prescription')) {
+            $this->db->query("ALTER TABLE `patient_flow_prescription` ADD COLUMN `updated_at` DATETIME NULL DEFAULT NULL AFTER `updated_by`");
         }
         // reason column moved to patient_flow_visits table; drop if still present on prescription table
         $fields = $this->db->list_fields('patient_flow_prescription');
@@ -1303,10 +1357,11 @@ class Patientflow_model extends CI_Model
                            l.can_change_status AS level_can_change_status, l.can_change_programme_status AS level_can_change_programme_status,
                            l.can_generate_invoice AS level_can_generate_invoice, l.can_generate_pharmacy_bill AS level_can_generate_pharmacy_bill,
                            l.can_case_taking AS level_can_case_taking, l.can_view_case_taking AS level_can_view_case_taking,
-                           l.can_prescribe_medicine AS level_can_prescribe_medicine, l.print_vial AS level_print_vial, l.generate_bill AS level_generate_bill,
-                           pl.code AS next_code, pl.title AS next_title, pl.id AS next_level_id,
-                           pv.id AS prev_level_id, pv.code AS prev_code, pv.title AS prev_title,
-                           sc.name AS case_taking_by_name, sc.surname AS case_taking_by_surname, sc.employee_id AS case_taking_by_employee_id');
+                            l.can_prescribe_medicine AS level_can_prescribe_medicine, l.print_vial AS level_print_vial, l.generate_bill AS level_generate_bill,
+                            l.can_collect_charge AS level_can_collect_charge,
+                            pl.code AS next_code, pl.title AS next_title, pl.id AS next_level_id,
+                            pv.id AS prev_level_id, pv.code AS prev_code, pv.title AS prev_title,
+                            sc.name AS case_taking_by_name, sc.surname AS case_taking_by_surname, sc.employee_id AS case_taking_by_employee_id');
         $this->db->from('patient_flow_visits v');
         $this->db->join('patients p', 'p.id = v.patient_id', 'left');
         $this->db->join('patients pp', 'pp.id = v.partner_patient_id', 'left');
@@ -1344,14 +1399,18 @@ class Patientflow_model extends CI_Model
                            bp.name AS blood_group_name,
                            l.code AS level_code, l.title AS level_title, l.counter_type AS level_counter, l.level_no AS level_no, l.can_approve AS level_can_approve,
                            l.can_generate_billing_ref AS level_can_generate_billing_ref, l.can_print_billing AS level_can_print_billing, l.can_change_status AS level_can_change_status,
-                           l.can_change_payment AS level_can_change_payment, l.can_cash_received AS level_can_cash_received, l.can_change_programme_status AS level_can_change_programme_status,
-                           l.can_create_pbhp_id AS level_can_create_pbhp, l.can_generate_invoice AS level_can_generate_invoice, l.can_generate_pharmacy_bill AS level_can_generate_pharmacy_bill,
-                           l.can_case_taking AS level_can_case_taking, l.can_view_case_taking AS level_can_view_case_taking,
-                           l.can_prescribe_medicine AS level_can_prescribe_medicine, l.print_vial AS level_print_vial, l.generate_bill AS level_generate_bill,
-                           pl.code AS next_code, pl.title AS next_title, pl.id AS next_level_id,
+                            l.can_change_payment AS level_can_change_payment, l.can_cash_received AS level_can_cash_received, l.can_change_programme_status AS level_can_change_programme_status,
+                            l.can_create_pbhp_id AS level_can_create_pbhp, l.can_generate_invoice AS level_can_generate_invoice, l.can_generate_pharmacy_bill AS level_can_generate_pharmacy_bill,
+                            l.can_case_taking AS level_can_case_taking, l.can_view_case_taking AS level_can_view_case_taking,
+                            l.can_prescribe_medicine AS level_can_prescribe_medicine, l.print_vial AS level_print_vial, l.generate_bill AS level_generate_bill,
+                            l.show_patient_history AS level_show_patient_history,
+                            l.can_collect_charge AS level_can_collect_charge,
+                            l.can_medicine_approval AS level_can_medicine_approval,
+                            pl.code AS next_code, pl.title AS next_title, pl.id AS next_level_id,
                            pv.id AS prev_level_id, pv.code AS prev_code, pv.title AS prev_title,
-                           od.case_reference_id AS opd_case_reference, od.created_at AS opd_created_at,
-                           sc.name AS case_taking_by_name, sc.surname AS case_taking_by_surname, sc.employee_id AS case_taking_by_employee_id');
+                            od.case_reference_id AS opd_case_reference, od.created_at AS opd_created_at,
+                            sc.name AS case_taking_by_name, sc.surname AS case_taking_by_surname, sc.employee_id AS case_taking_by_employee_id,
+                            v.medicine_approval_status');
         $this->db->from('patient_flow_visits v');
         $this->db->join('patients p', 'p.id = v.patient_id', 'left');
         $this->db->join('patients pp', 'pp.id = v.partner_patient_id', 'left');
@@ -1477,6 +1536,48 @@ class Patientflow_model extends CI_Model
     }
 
     /**
+     * Return full history of a patient's visits: all statuses (including completed),
+     * with case-taking details, level info, and prescribed medicines per visit.
+     */
+    public function get_patient_history($patient_id)
+    {
+        $patient_id = (int) $patient_id;
+        if (!$patient_id) {
+            return array();
+        }
+
+        $this->db->select('v.*, p.patient_name, p.mobileno, p.gender, p.age, p.month, p.day, p.patient_uuid,
+                           p.image, p.dob, p.guardian_name, p.blood_group, p.marital_status, p.email,
+                           p.address, p.identification_number, p.known_allergies, p.note,
+                           l.code AS level_code, l.title AS level_title, l.level_no AS level_no,
+                           l.phase AS level_phase,
+                           sc.name AS case_taking_by_name, sc.surname AS case_taking_by_surname,
+                           v.case_taking_at AS case_taking_at');
+        $this->db->from('patient_flow_visits v');
+        $this->db->join('patients p', 'p.id = v.patient_id', 'left');
+        $this->db->join('patient_flow_levels l', 'l.id = v.current_level_id', 'left');
+        $this->db->join('staff sc', 'sc.id = v.case_taking_by', 'left');
+        $this->db->where('v.patient_id', $patient_id);
+        $this->db->order_by('v.created_at', 'asc');
+        $visits = $this->db->get()->result();
+
+        if (!empty($visits)) {
+            $visit_ids = array_map(function ($vv) { return (int) $vv->id; }, $visits);
+            $stages = $this->get_stages_for_visits($visit_ids);
+            foreach ($visits as &$v) {
+                $stage = isset($stages[(int) $v->id]) ? $stages[(int) $v->id] : array();
+                $v->stage_code = !empty($stage['stage_code']) ? $stage['stage_code'] : '-';
+                $v->medicines = $this->get_visit_medicines((int) $v->id);
+                $v->level_title = !empty($v->level_title) ? $v->level_title : '-';
+                $v->level_code = !empty($v->level_code) ? $v->level_code : '-';
+                $v->visit_code = !empty($v->visit_no) ? $v->visit_no : ('#' . (int) $v->id);
+            }
+        }
+
+        return $visits;
+    }
+
+    /**
      * Role-scoped forward guard: the visit may only be advanced by a staff whose
      * role owns the visit's CURRENT level.
      *
@@ -1572,6 +1673,75 @@ class Patientflow_model extends CI_Model
             return array('status' => false, 'message' => 'Database error.');
         }
         return array('status' => true, 'message' => 'Visit approved.');
+    }
+
+    /**
+     * Approve or reject all pending medicines for a visit.
+     * Used by the 2nd senior doctor (level with can_medicine_approval flag).
+     *
+     * @param int    $visit_id
+     * @param string $action     'approve' or 'reject'
+     * @param int    $staff_id
+     * @param int    $role_id
+     * @param string $remarks
+     * @return array ['status'=>bool, 'message'=>string]
+     */
+    public function approve_medicines($visit_id, $action, $staff_id, $role_id, $remarks = '')
+    {
+        $visit = $this->get_visit($visit_id);
+        if (!$visit) {
+            return array('status' => false, 'message' => 'Visit not found.');
+        }
+
+        $approved = ($action === 'approve') ? 'approved' : 'rejected';
+
+        $this->db->trans_start();
+        $this->db->trans_strict(false);
+
+        // Update all prescriptions for this visit (regardless of current status).
+        $this->db->where('visit_id', $visit_id);
+        $this->db->update('patient_flow_prescription', array(
+            'clinical_approval'    => $approved,
+            'clinical_approved_by' => $staff_id,
+            'clinical_approved_at' => date('Y-m-d H:i:s'),
+            'updated_by'           => $staff_id,
+            'updated_at'           => date('Y-m-d H:i:s'),
+        ));
+
+        $this->db->insert('patient_flow_visit_logs', array(
+            'visit_id'      => $visit_id,
+            'from_level_id' => $visit->current_level_id,
+            'to_level_id'   => $visit->current_level_id,
+            'action'        => 'medicine_' . $action,
+            'remarks'       => $remarks,
+            'acted_by'      => $staff_id,
+            'acted_role_id' => $role_id,
+        ));
+
+        // Also set the visit-level medicine approval status.
+        $this->db->where('id', $visit_id);
+        $this->db->update('patient_flow_visits', array(
+            'medicine_approval_status' => $approved,
+        ));
+
+        $this->db->trans_complete();
+
+        if ($this->db->trans_status() === false) {
+            $this->db->trans_rollback();
+            return array('status' => false, 'message' => 'Database error.');
+        }
+
+        // Move the visit level forward (approve) or backward (reject).
+        if ($action === 'approve') {
+            $move = $this->advance_visit($visit_id, $staff_id, $role_id, 'Medicines approved and forwarded.');
+        } else {
+            $move = $this->backward_visit($visit_id, $staff_id, $role_id, 'Medicines rejected and sent back.');
+        }
+        if (!$move['status']) {
+            return array('status' => false, 'message' => $move['message']);
+        }
+
+        return array('status' => true, 'message' => 'Medicines ' . $approved . '. Visit moved ' . $action . 'd.');
     }
 
     /**
@@ -1745,6 +1915,124 @@ class Patientflow_model extends CI_Model
             'message' => $received ? 'Cash received.' : 'Cash received status cleared.',
         );
     }
+
+    /**
+     * Set / toggle the charge collection status of a visit.
+     * Guard (enforce in the controller): a staff whose level has the
+     * can_collect_charge flag checked in the Levels form.
+     *
+     * @param int    $visit_id
+     * @param string $status   'pending' | 'paid'
+     * @param string $mode     'Cash' | 'Online' | 'Razorpay'
+     * @param int    $staff_id
+     * @param int    $role_id
+     * @return array ['status'=>bool, 'message'=>string]
+     */
+    public function set_charge_status($visit_id, $status, $mode, $staff_id, $role_id, $extra = [])
+    {
+        $visit = $this->get_visit($visit_id);
+        if (!$visit) {
+            return array('status' => false, 'message' => 'Visit not found.');
+        }
+
+        $status   = in_array($status, array('pending', 'paid'), true) ? $status : 'pending';
+        $mode     = in_array($mode, array('Cash', 'Online', 'Razorpay'), true) ? $mode : null;
+        $collected = ($status === 'paid') ? date('Y-m-d H:i:s') : null;
+
+        $update = array('charge_status' => $status);
+        if (!empty($extra['charge_reference'])) {
+            $update['charge_reference'] = $extra['charge_reference'];
+        }
+        if ($mode !== null) {
+            $update['charge_payment_mode'] = $mode;
+        }
+        if ($collected !== null) {
+            $update['charge_collected_at'] = $collected;
+            $update['charge_collected_by'] = (int) $staff_id;
+        }
+
+        $this->db->where('id', $visit_id);
+        $this->db->update('patient_flow_visits', $update);
+
+        $this->add_log(array(
+            'visit_id'      => $visit_id,
+            'from_level_id' => $visit->current_level_id,
+            'to_level_id'   => $visit->current_level_id,
+            'action'        => 'charge_collect',
+            'remarks'       => $status . ' (' . ($mode ?: '-') . ')',
+            'acted_by'      => $staff_id,
+            'acted_role_id' => $role_id,
+        ));
+
+        return array(
+            'status'  => true,
+            'message' => $status === 'paid' ? 'Charge collected.' : 'Charge marked pending.',
+        );
+    }
+
+    /**
+     * Generate a charge reference similar to billing reference.
+     * Format: CR-KTR-YYMMDD-######
+     *
+     * @param int $visit_id
+     * @return string|false
+     */
+    public function generate_charge_reference($visit_id)
+    {
+        $visit_id = intval($visit_id);
+        if (!$visit_id) {
+            return false;
+        }
+        $prefix = 'CR-KTR-';
+        $datePart = date('ymd');
+        // Find the next sequence number for today.
+        $this->db->select('charge_reference');
+        $this->db->from('patient_flow_visits');
+        $this->db->like('charge_reference', $prefix . $datePart, 'after');
+        $this->db->order_by('charge_reference', 'desc');
+        $this->db->limit(1);
+        $row = $this->db->get()->row();
+        $seq = 1;
+        if ($row && !empty($row->charge_reference)) {
+            $suffix = substr((string) $row->charge_reference, strlen($prefix . $datePart));
+            if (is_numeric($suffix)) {
+                $seq = (int) $suffix + 1;
+            }
+        }
+        $reference = $prefix . $datePart . str_pad($seq, 6, '0', STR_PAD_LEFT);
+        // Ensure uniqueness.
+        $this->db->where('charge_reference', $reference);
+        $exists = $this->db->get('patient_flow_visits')->num_rows();
+        if ($exists > 0) {
+            return false;
+        }
+        return $reference;
+    }
+
+    /**
+     * Return charge summary for a visit board row.
+     *
+     * @param int $visit_id
+     * @return array ['amount'=>float, 'status'=>string, 'mode'=>string|null, 'collected_at'=>string|null, 'collected_by'=>int|null]
+     */
+    public function get_charge_summary($visit_id)
+    {
+        $visit = $this->db->select('charge_amount, charge_status, charge_payment_mode, charge_collected_at, charge_collected_by')
+            ->from('patient_flow_visits')
+            ->where('id', (int) $visit_id)
+            ->get()->row();
+        if (!$visit) {
+            return array('amount' => 0.0, 'status' => 'pending', 'mode' => null, 'collected_at' => null, 'collected_by' => null);
+        }
+        return array(
+            'amount'       => (float) ($visit->charge_amount ?: 0),
+            'status'       => $visit->charge_status,
+            'mode'         => $visit->charge_payment_mode,
+            'collected_at' => $visit->charge_collected_at,
+            'collected_by' => $visit->charge_collected_by,
+        );
+    }
+
     /**
      * Allowed programme status values for a visit.
      */
@@ -2833,7 +3121,10 @@ class Patientflow_model extends CI_Model
         }
         $net = $this->get_opd_net_amount($visit->opd_id);
         $this->db->where('id', (int) $visit_id);
-        $this->db->update('patient_flow_visits', array('amount' => $net));
+        $this->db->update('patient_flow_visits', array(
+            'amount'        => $net,
+            'charge_amount' => $net,
+        ));
         return $net;
     }
 
@@ -2848,7 +3139,10 @@ class Patientflow_model extends CI_Model
             return false;
         }
         $this->db->where('id', (int) $visit_id);
-        return $this->db->update('patient_flow_visits', array('opd_id' => (int) $opd_id));
+        $this->db->update('patient_flow_visits', array('opd_id' => (int) $opd_id));
+        // Sync the charge amount from the linked OPD's patient_charges so the
+        // board shows the correct charge to collect.
+        return $this->sync_visit_amount_from_opd((int) $visit_id) !== null;
     }
 
     /**
@@ -2887,6 +3181,8 @@ class Patientflow_model extends CI_Model
         $this->db->where('id', (int) $visit_id);
         $this->db->where('(opd_id IS NULL OR opd_id = 0)', null, false);
         $this->db->update('patient_flow_visits', array('opd_id' => (int) $opd_id));
+        // Sync charge amount from the linked OPD.
+        $this->sync_visit_amount_from_opd((int) $visit_id);
         return $this->db->affected_rows() > 0 ? $opd_id : 0;
     }
 
@@ -3344,7 +3640,42 @@ class Patientflow_model extends CI_Model
         $cols['ct_previous_treatment'] = array('kind' => 'text', 'ddl' => 'TEXT NULL DEFAULT NULL');
         $cols['ct_programme_suggestion'] = array('kind' => 'text', 'ddl' => 'TEXT NULL DEFAULT NULL');
         $cols['ct_programme_id'] = array('kind' => 'text', 'ddl' => "VARCHAR(20) NULL DEFAULT NULL COMMENT '-> patient_flow_programme.code'");
+        // Purpose and Indication — fetched from medicine_master (unique values).
+        $cols['ct_purpose'] = array('kind' => 'text', 'ddl' => "VARCHAR(200) NULL DEFAULT NULL COMMENT 'Purpose (unique values from medicine_master)'");
+        $cols['ct_indication'] = array('kind' => 'text', 'ddl' => "VARCHAR(200) NULL DEFAULT NULL COMMENT 'Indication (unique values from medicine_master)'");
         return $cols;
+    }
+
+    /**
+     * Fetch unique purpose / indication values from medicine_master for the
+     * case taking modal selectboxes. Returns only non-empty, distinct values.
+     *
+     * @param string $field 'purpose' or 'indication'
+     * @return array of distinct values
+     */
+    public function get_medicine_master_unique_values($field)
+    {
+        $field = strtolower(trim((string) $field));
+        if (!in_array($field, array('purpose', 'indication'), true)) {
+            return array();
+        }
+        if (!$this->db->table_exists('medicine_master')) {
+            return array();
+        }
+        $this->db->distinct();
+        $this->db->select($field);
+        $this->db->where($field . ' IS NOT NULL');
+        $this->db->where($field . ' !=', '');
+        $this->db->order_by($field, 'asc');
+        $rows = $this->db->get('medicine_master')->result_array();
+        $out = array();
+        foreach ($rows as $r) {
+            $v = trim((string) ($r[$field] ?: ''));
+            if ($v !== '' && !in_array($v, $out, true)) {
+                $out[] = $v;
+            }
+        }
+        return $out;
     }
 
     /**
@@ -5083,6 +5414,12 @@ class Patientflow_model extends CI_Model
                 'medicine_id' => (int) $r->medicine_id,
                 'code' => (string) ($r->mcode ?: $r->code),
                 'identity' => (string) ($r->mident ?: ''),
+                'patient_dose' => (string) ($r->patient_dose ?: ''),
+                'route_method' => (string) ($r->route_method ?: ''),
+                'timing' => (string) ($r->timing ?: ''),
+                'frequency' => (string) ($r->frequency ?: ''),
+                'duration_text' => (string) ($r->duration_text ?: ''),
+                'dispensing_qty_ml' => ($r->dispensing_qty_ml !== null && $r->dispensing_qty_ml !== '') ? (string) $r->dispensing_qty_ml : '',
                 'series' => 'F',
                 'variant' => 1,
                 'source' => 'F-series mapping',
@@ -5111,6 +5448,12 @@ class Patientflow_model extends CI_Model
                     'medicine_id' => (int) $r->medicine_id,
                     'code' => (string) ($r->mcode ?: $r->code),
                     'identity' => (string) ($r->mident ?: ''),
+                    'patient_dose' => (string) ($r->patient_dose ?: ''),
+                    'route_method' => (string) ($r->route_method ?: ''),
+                    'timing' => (string) ($r->timing ?: ''),
+                    'frequency' => (string) ($r->frequency ?: ''),
+                    'duration_text' => (string) ($r->duration_text ?: ''),
+                    'dispensing_qty_ml' => ($r->dispensing_qty_ml !== null && $r->dispensing_qty_ml !== '') ? (string) $r->dispensing_qty_ml : '',
                     'series' => $series,
                     'variant' => 1,
                     'source' => 'Daily mapping (' . $session . ')',
@@ -5118,11 +5461,24 @@ class Patientflow_model extends CI_Model
             }
         }
 
-        // 3) FX series medicines (universal) from medicine_master
-        if ($this->db->table_exists('medicine_master')) {
-            $fx_rows = $this->db->select('id, code, medicine_identity, patient_dose, route_method, timing, frequency, duration_text, dispensing_qty_ml')
+        // 3) FX series medicines (universal) from medicine_master.
+        //    Only fetch FX medicines if ct_indication is set on the visit;
+        //    then filter FX medicines whose indication field matches ct_indication.
+        $ct_indication = null;
+        $ct_purpose    = null;
+        if ($this->db->table_exists('patient_flow_visits') && $visit_id > 0) {
+            $vrow = $this->db->select('ct_indication, ct_purpose')
+                ->where('id', $visit_id)->get('patient_flow_visits')->row();
+            if ($vrow) {
+                $ct_indication = trim((string) ($vrow->ct_indication ?: ''));
+                $ct_purpose    = trim((string) ($vrow->ct_purpose ?: ''));
+            }
+        }
+        if ($this->db->table_exists('medicine_master') && $ct_indication !== '') {
+            $fx_query = $this->db->select('id, code, medicine_identity, patient_dose, route_method, timing, frequency, duration_text, dispensing_qty_ml, indication')
                 ->where('series', 'FX')->where('is_active', 1)
-                ->get('medicine_master')->result();
+                ->where('indication', $ct_indication);
+            $fx_rows = $fx_query->get('medicine_master')->result();
             foreach ($fx_rows as $r) {
                 $medicines[] = array(
                     'medicine_id' => (int) $r->id,
@@ -5139,11 +5495,16 @@ class Patientflow_model extends CI_Model
                     'source' => 'Universal FX medicine',
                 );
             }
+        }
 
-            // 4) E series medicines (universal) from medicine_master
-            $e_rows = $this->db->select('id, code, medicine_identity, patient_dose, route_method, timing, frequency, duration_text, dispensing_qty_ml')
+        // 4) E series medicines (universal) from medicine_master.
+        //    Only fetch E medicines if ct_purpose is set on the visit;
+        //    then filter E medicines whose purpose field matches ct_purpose.
+        if ($this->db->table_exists('medicine_master') && $ct_purpose !== '') {
+            $e_query = $this->db->select('id, code, medicine_identity, patient_dose, route_method, timing, frequency, duration_text, dispensing_qty_ml, purpose')
                 ->where('series', 'E')->where('is_active', 1)
-                ->get('medicine_master')->result();
+                ->where('purpose', $ct_purpose);
+            $e_rows = $e_query->get('medicine_master')->result();
             foreach ($e_rows as $r) {
                 $medicines[] = array(
                     'medicine_id' => (int) $r->id,
@@ -5158,6 +5519,33 @@ class Patientflow_model extends CI_Model
                     'series' => 'E',
                     'variant' => 1,
                     'source' => 'Universal E medicine',
+                );
+            }
+        }
+
+        // 5) Saved prescriptions for this visit — so already-prescribed medicines
+        //    appear in the fetch list even when they are not in the mapping tables.
+        if ($this->db->table_exists('patient_flow_prescription') && $visit_id > 0) {
+            $this->db->select('p.medicine_id, p.series, p.variant, m.code AS mcode, m.medicine_identity AS mident,
+                m.patient_dose, m.route_method, m.timing, m.frequency, m.duration_text, m.dispensing_qty_ml');
+            $this->db->from('patient_flow_prescription p');
+            $this->db->join('medicine_master m', 'm.id = p.medicine_id', 'left');
+            $this->db->where('p.visit_id', $visit_id)->where('p.is_active', 1);
+            $pres_rows = $this->db->get()->result();
+            foreach ($pres_rows as $r) {
+                $medicines[] = array(
+                    'medicine_id' => (int) $r->medicine_id,
+                    'code' => (string) ($r->mcode ?: $r->code),
+                    'identity' => (string) ($r->mident ?: ''),
+                    'patient_dose' => (string) ($r->patient_dose ?: ''),
+                    'route_method' => (string) ($r->route_method ?: ''),
+                    'timing' => (string) ($r->timing ?: ''),
+                    'frequency' => (string) ($r->frequency ?: ''),
+                    'duration_text' => (string) ($r->duration_text ?: ''),
+                    'dispensing_qty_ml' => ($r->dispensing_qty_ml !== null && $r->dispensing_qty_ml !== '') ? (string) $r->dispensing_qty_ml : '',
+                    'series' => strtoupper(trim((string) ($r->series ?: ''))),
+                    'variant' => (int) ($r->variant ?: 1),
+                    'source' => 'Saved prescription',
                 );
             }
         }
@@ -5384,7 +5772,8 @@ class Patientflow_model extends CI_Model
         $results = array();
         if (in_array($stage_code, array('Q1S1','Q1S2'), true)
             && $this->db->table_exists('formulation_early_mapping')) {
-            $this->db->select('m.*, med.code AS mcode, med.medicine_identity AS mident, med.series AS series');
+            $this->db->select('m.*, med.code AS mcode, med.medicine_identity AS mident, med.series AS series,
+                med.patient_dose, med.route_method, med.timing, med.frequency, med.duration_text, med.dispensing_qty_ml');
             $this->db->from('formulation_early_mapping m');
             $this->db->join('medicine_master med', 'med.id = m.medicine_id', 'left');
             $this->db->where('m.stage_id', $stage_id)->where('m.session', $session);
@@ -5396,7 +5785,8 @@ class Patientflow_model extends CI_Model
         }
         elseif ($this->db->table_exists('formulation_universal_mapping')) {
             $rows = $this->db
-                ->select('m.*, med.code AS mcode, med.medicine_identity AS mident, med.series AS series')
+                ->select('m.*, med.code AS mcode, med.medicine_identity AS mident, med.series AS series,
+                    med.patient_dose, med.route_method, med.timing, med.frequency, med.duration_text, med.dispensing_qty_ml')
                 ->from('formulation_universal_mapping m')
                 ->join('medicine_master med', 'med.id = m.medicine_id', 'left')
                 ->where('m.stage_id', $stage_id)->where('m.session', $session)
@@ -5512,9 +5902,14 @@ class Patientflow_model extends CI_Model
         if (!$med->pharmacy_id) {
             return array('status' => false, 'message' => 'Medicine not linked to pharmacy.');
         }
-        $stock_deduction_ml = (float) ($med->stock_deduction_ml ?: 0);
+        // $stock_deduction_ml = (float) ($med->stock_deduction_ml ?: 0);
+        // if ($stock_deduction_ml <= 0) {
+        //     return array('status' => false, 'message' => 'No stock deduction quantity configured.');
+        // }
+        
+        $stock_deduction_ml = (float) ($med->stock_deduction_ml ?: 1);
         if ($stock_deduction_ml <= 0) {
-            return array('status' => false, 'message' => 'No stock deduction quantity configured.');
+            $stock_deduction_ml = 1;
         }
 
         $pharmacy_id = (int) $med->pharmacy_id;
@@ -5634,12 +6029,14 @@ class Patientflow_model extends CI_Model
      * Bulk save multiple medicines as prescriptions for a visit.
      * Skips medicines already prescribed for this visit (avoid duplicates).
      */
-    public function save_prescriptions_bulk($visit_id, $medicines, $staff_id, $broad_area_series = ''){
+    public function save_prescriptions_bulk($visit_id, $medicines, $staff_id, $broad_area_series = '', $updated_by = null){
         if (!$this->db->table_exists('patient_flow_prescription')) {
             return array('status' => false, 'message' => 'Prescription table not found.');
         }
         $visit_id = (int) $visit_id;
         $staff_id = (int) $staff_id;
+        $updated_by = (int) ($updated_by ?: $staff_id);
+        $now = date('Y-m-d H:i:s');
         if ($visit_id <= 0 || !is_array($medicines) || empty($medicines)) {
             return array('status' => false, 'message' => 'Invalid parameters.');
         }
@@ -5665,7 +6062,8 @@ class Patientflow_model extends CI_Model
         $saved = 0;
         $skipped = 0;
         $hasUniversal = false;
-        $universalReason = '';
+        $reasonGeneral = '';
+        $reasonFXE = '';
         $broadAreaSeries = trim((string) $broad_area_series);
         foreach ($medicines as $m) {
             $medicine_id = (int) ($m['medicine_id'] ?? 0);
@@ -5681,7 +6079,11 @@ class Patientflow_model extends CI_Model
             if ($is_fx || $is_e) {
                 $hasUniversal = true;
                 if ($reason !== '') {
-                    $universalReason = $reason;
+                    $reasonFXE = $reason;
+                }
+            } else {
+                if ($reason !== '') {
+                    $reasonGeneral = $reason;
                 }
             }
             // FX/E medicines require a prescribing reason.
@@ -5694,7 +6096,7 @@ class Patientflow_model extends CI_Model
                 // Reactivate if it was previously deactivated.
                 if (in_array($medicine_id, $existing_inactive_med_ids, true)) {
                     $this->db->where('visit_id', $visit_id)->where('medicine_id', $medicine_id)
-                        ->update('patient_flow_prescription', array('is_active' => 1));
+                        ->update('patient_flow_prescription', array('is_active' => 1, 'updated_by' => $updated_by, 'updated_at' => $now));
                     $saved++;
                 }
                 $skipped++;
@@ -5715,6 +6117,7 @@ class Patientflow_model extends CI_Model
                 'prescribed_at' => date('Y-m-d H:i:s'), 'clinical_approval' => 'pending',
                 'payment_confirmed' => $payment_confirmed, 'fx_second_senior_approval' => ($is_fx ? 0 : 0),
                 'name_hidden' => 1, 'is_active' => 1,
+                'updated_by' => $updated_by, 'updated_at' => $now,
             );
             $this->db->insert('patient_flow_prescription', $data);
             $saved++;
@@ -5730,15 +6133,22 @@ class Patientflow_model extends CI_Model
         if (!empty($checkedMedIds)) {
             $this->db->where('visit_id', $visit_id)->where('is_active', 1)
                 ->where_not_in('medicine_id', $checkedMedIds)
-                ->update('patient_flow_prescription', array('is_active' => 0));
+                ->update('patient_flow_prescription', array('is_active' => 0, 'updated_by' => $updated_by, 'updated_at' => $now));
         } else {
             // No medicines selected: deactivate all prescriptions for this visit.
             $this->db->where('visit_id', $visit_id)->where('is_active', 1)
-                ->update('patient_flow_prescription', array('is_active' => 0));
+                ->update('patient_flow_prescription', array('is_active' => 0, 'updated_by' => $updated_by, 'updated_at' => $now));
         }
-        // Save reason and broad_area_series on the visit record if any FX/E medicine was prescribed
-        if ($hasUniversal && $universalReason !== '') {
-            $this->db->where('id', $visit_id)->update('patient_flow_visits', array('reason' => $universalReason));
+        // Save reason and broad_area_series on the visit record.
+        $visitUpdate = array();
+        if ($reasonGeneral !== '') {
+            $visitUpdate['reason'] = $reasonGeneral;
+        }
+        if ($hasUniversal && $reasonFXE !== '') {
+            $visitUpdate['reason_fx_e'] = $reasonFXE;
+        }
+        if (!empty($visitUpdate)) {
+            $this->db->where('id', $visit_id)->update('patient_flow_visits', $visitUpdate);
         }
         if ($broadAreaSeries !== '') {
             $this->db->where('id', $visit_id)->update('patient_flow_visits', array('broad_area_series' => $broadAreaSeries));
@@ -5764,7 +6174,9 @@ class Patientflow_model extends CI_Model
             return array();
         }
 
-        $this->db->select('pp.id, pp.medicine_id, pp.series, pp.variant, mp.code, mp.medicine_identity, ph.medicine_name as pharmacy_name');
+        $this->db->select('pp.id, pp.medicine_id, pp.series, pp.variant, mp.code, mp.medicine_identity, ph.medicine_name as pharmacy_name,
+                           mp.patient_dose, mp.route_method, mp.timing, mp.frequency, mp.duration_text,
+                           mp.hindi_patient_dose, mp.hindi_route_method, mp.hindi_timing, mp.hindi_frequency, mp.hindi_duration_text');
         $this->db->from('patient_flow_prescription pp');
         $this->db->join('medicine_master mp', 'mp.id = pp.medicine_id', 'left');
         $this->db->join('pharmacy ph', 'ph.id = mp.pharmacy_id', 'left');
@@ -5800,6 +6212,172 @@ class Patientflow_model extends CI_Model
         $this->db->where('pp.is_active', 1);
         $this->db->order_by('pp.id', 'asc');
         return $this->db->get()->result_array();
+    }
+
+    /**
+     * Auto-save locked medicines (F/FB/FC/FD series only — never FX/E) for a
+     * selected broad area series at the current visit stage.
+     *
+     * Mirrors get_medicines_by_series_code() steps 1-2 (F-series mapping +
+     * daily medicines filtered by the series' pair_group, FA excluded) but
+     * skips FX/E entirely and never inserts duplicate active prescriptions.
+     * Each medicine is inserted via save_prescription() so the per-medicine
+     * dispensing gate is enforced; gate failures are counted as skipped.
+     *
+     * @param int    $visit_id
+     * @param int    $staff_id
+     * @param string $broad_area_series
+     * @return array status, message, saved, skipped, saved_ids
+     */
+    public function auto_save_locked_medicines($visit_id, $staff_id, $broad_area_series)
+    {
+        if (!$this->db->table_exists('patient_flow_prescription')) {
+            return array('status' => false, 'message' => 'Prescription table not found.', 'saved' => 0, 'skipped' => 0, 'saved_ids' => array());
+        }
+        $visit_id = (int) $visit_id;
+        $staff_id = (int) $staff_id;
+        $broad_area_series = strtoupper(trim((string) $broad_area_series));
+        if ($visit_id <= 0 || $broad_area_series === '') {
+            return array('status' => false, 'message' => 'Invalid parameters.', 'saved' => 0, 'skipped' => 0, 'saved_ids' => array());
+        }
+        // Visit must exist.
+        $visit = $this->db->where('id', $visit_id)->get('patient_flow_visits')->row();
+        if (!$visit) {
+            return array('status' => false, 'message' => 'Visit not found.', 'saved' => 0, 'skipped' => 0, 'saved_ids' => array());
+        }
+        // FX and E series are never auto-saved.
+        if (in_array($broad_area_series, array('FX', 'E'), true)) {
+            return array('status' => true, 'message' => 'Series excluded from auto-save.', 'saved' => 0, 'skipped' => 0, 'saved_ids' => array());
+        }
+        // Current stage of the visit.
+        $stage = $this->get_stage_from_visit($visit_id);
+        $stage_id = (int) ($stage['stage_id'] ?: 0);
+        if ($stage_id <= 0) {
+            return array('status' => false, 'message' => 'No current stage assigned to visit.', 'saved' => 0, 'skipped' => 0, 'saved_ids' => array());
+        }
+        $medicines = array();
+        // 1) Locked F-series medicines for this broad area series + stage.
+        $f_rows = $this->get_f_medicines_by_series_stage($broad_area_series, $stage_id);
+        foreach ($f_rows as $r) {
+            $medicines[] = array(
+                'medicine_id' => (int) $r->medicine_id,
+                'series' => 'F',
+                'variant' => 1,
+            );
+        }
+        // 2) Daily medicines for FA/FB (early stages Q1S1/Q1S2) and FC/FD (universal stages Q1S3+).
+        //    FX and E series are never auto-saved — excluded here and at the top of this function.
+        $stage_code = strtoupper((string) ($stage['stage_code'] ?: ''));
+
+        if (in_array($stage_code, array('Q1S1', 'Q1S2'), true)) {
+            // FA/FB from Early Mapping — Morning and Evening sessions.
+            // Derive pair_group from broad area series (e.g., LKO1/LKO2 → LKO).
+            $pair_group = '';
+            if ($broad_area_series !== '' && $this->db->table_exists('broad_area_series')) {
+                $srow = $this->db->where('code', $broad_area_series)->get('broad_area_series')->row();
+                if ($srow && !empty($srow->pair_group)) {
+                    $pair_group = (string) $srow->pair_group;
+                } else {
+                    // Fallback: strip trailing digits from series code.
+                    $pair_group = preg_replace('/\d+$/', '', $broad_area_series);
+                }
+            }
+
+            if ($pair_group !== '' && $this->db->table_exists('formulation_early_mapping')) {
+                foreach (array('Morning', 'Evening') as $session) {
+                    $early_rows = $this->db
+                        ->select('m.*, med.code AS mcode, med.medicine_identity AS mident, med.series AS series')
+                        ->from('formulation_early_mapping m')
+                        ->join('medicine_master med', 'med.id = m.medicine_id', 'left')
+                        ->where('m.stage_id', $stage_id)
+                        ->where('m.session', $session)
+                        ->where_in('m.pair_group', array($pair_group))
+                        ->get()->result();
+                    foreach ($early_rows as $r) {
+                        $series = strtoupper(trim((string) ($r->series ?: '')));
+                        if (!in_array($series, array('FA', 'FB'), true)) {
+                            continue;
+                        }
+                        $medicines[] = array(
+                            'medicine_id' => (int) $r->medicine_id,
+                            'series' => $series,
+                            'variant' => 1,
+                        );
+                    }
+                }
+            }
+        } else {
+            // FC/FD from Universal Mapping — Morning and Evening sessions.
+            // No pair_group filter: universal mapping applies to all broad area series.
+            if ($this->db->table_exists('formulation_universal_mapping')) {
+                foreach (array('Morning', 'Evening') as $session) {
+                    $universal_rows = $this->db
+                        ->select('m.*, med.code AS mcode, med.medicine_identity AS mident, med.series AS series')
+                        ->from('formulation_universal_mapping m')
+                        ->join('medicine_master med', 'med.id = m.medicine_id', 'left')
+                        ->where('m.stage_id', $stage_id)
+                        ->where('m.session', $session)
+                        ->get()->result();
+                    foreach ($universal_rows as $r) {
+                        $series = strtoupper(trim((string) ($r->series ?: '')));
+                        if (!in_array($series, array('FC', 'FD'), true)) {
+                            continue;
+                        }
+                        $medicines[] = array(
+                            'medicine_id' => (int) $r->medicine_id,
+                            'series' => $series,
+                            'variant' => 1,
+                        );
+                    }
+                }
+            }
+        }
+        // Deduplicate by medicine_id (keep first occurrence).
+        $seen = array();
+        $unique = array();
+        foreach ($medicines as $m) {
+            $mid = (int) $m['medicine_id'];
+            if ($mid <= 0 || isset($seen[$mid])) {
+                continue;
+            }
+            $seen[$mid] = true;
+            $unique[] = $m;
+        }
+        // Already active prescriptions for this visit (duplicate prevention).
+        $existing = array();
+        $rows = $this->db->where('visit_id', $visit_id)->where('is_active', 1)
+            ->get('patient_flow_prescription')->result_array();
+        foreach ($rows as $e) {
+            $existing[(int) $e['medicine_id']] = true;
+        }
+        $saved = 0;
+        $skipped = 0;
+        $saved_ids = array();
+        foreach ($unique as $m) {
+            $mid = (int) $m['medicine_id'];
+            $series = strtoupper(trim((string) ($m['series'] ?: '')));
+            $variant = (int) ($m['variant'] ?: 1);
+            if (isset($existing[$mid])) {
+                $skipped++;
+                continue;
+            }
+            // Per-medicine dispensing gate via save_prescription();
+            // gate failures are skipped silently.
+            $res = $this->save_prescription($visit_id, $mid, $staff_id, $series, $variant);
+            if (!empty($res['status'])) {
+                $saved++;
+                $saved_ids[] = $mid;
+            } else {
+                $skipped++;
+            }
+        }
+        return array(
+            'status' => true,
+            'message' => "$saved medicine(s) auto-prescribed, $skipped skipped.",
+            'saved' => $saved,
+            'skipped' => $skipped,
+            'saved_ids' => $saved_ids,
+        );
     }
 
     // ============ Step 7: Dispensing Gate ============

@@ -414,6 +414,11 @@ $marital_status = $this->config->item('marital_status');
     }
 
     function getpatientData(id) {
+        if (window._patientModalBodyOrig) {
+            $('#myModal .modal-body').html(window._patientModalBodyOrig);
+        } else {
+            window._patientModalBodyOrig = $('#myModal .modal-body').html();
+        }
         $('#modal_head').html("<?php echo $this->lang->line('patient_details'); ?>");
         $.ajax({
             url: baseurl + 'admin/patient/getpatientDetails',
@@ -1208,6 +1213,24 @@ $marital_status = $this->config->item('marital_status');
     })();
 </script>
 
+<script type="text/javascript">
+    function openPatientFlowModal(patient_id) {
+        $('#modal_head').html("<?php echo $this->lang->line('patient_flow') ?: 'Patient Flow'; ?>");
+        $('#myModal .modal-body').html('<div class="text-center py-4"><i class="fa fa-spinner fa-spin fa-2x"></i></div>');
+        shModal('myModal').show();
+
+        $.ajax({
+            url: baseurl + 'admin/patientflow/patientflowbypatient/' + patient_id,
+            type: "GET",
+            success: function(html) {
+                $('#myModal .modal-body').html(html);
+            },
+            error: function() {
+                $('#myModal .modal-body').html('<div class="text-danger text-center p-4">Failed to load patient flow details.</div>');
+            }
+        });
+    }
+</script>
 <?php if ($this->input->get('action') === 'add'): ?>
 <script>$(function(){ shModal('myModalpa').show(); shCleanUrlParam('action'); });</script>
 <?php endif; ?>

@@ -65,6 +65,9 @@ defined('BASEPATH') or exit('No direct script access allowed');
                     <th><?php echo $this->lang->line('can_prescribe_medicine') ?: 'Prescribe Medicine'; ?></th>
                     <th class="text-center"><?php echo $this->lang->line('print_vial') ?: 'Print Vial'; ?></th>
 <th class="text-center"><?php echo $this->lang->line('generate_bill') ?: 'Generate Bill'; ?></th>
+<th class="text-center"><?php echo $this->lang->line('show_patient_history') ?: 'Show Patient History'; ?></th>
+<th class="text-center"><?php echo $this->lang->line('can_collect_charge') ?: 'Collect Charge'; ?></th>
+<th class="text-center"><?php echo $this->lang->line('can_medicine_approval') ?: 'Medicine Approval'; ?></th>
 <!-- <th class="text-center"><?php echo $this->lang->line('can_generate_pharmacy_bill') ?: 'Generate Pharmacy Bill'; ?></th> -->
 <th class="text-end text-nowrap"><?php echo $this->lang->line('action'); ?></th>
                 </tr>
@@ -159,6 +162,15 @@ defined('BASEPATH') or exit('No direct script access allowed');
                                     </td>
                                     <td class="text-center">
                                         <?php echo !empty($l->generate_bill) ? '<span class="badge bg-success-subtle text-success-emphasis"><i class="fa fa-check"></i></span>' : '<span class="text-muted">—</span>'; ?>
+                                    </td>
+                                    <td class="text-center">
+                                        <?php echo !empty($l->show_patient_history) ? '<span class="badge bg-success-subtle text-success-emphasis"><i class="fa fa-check"></i></span>' : '<span class="text-muted">—</span>'; ?>
+                                    </td>
+                                    <td class="text-center">
+                                        <?php echo !empty($l->can_collect_charge) ? '<span class="badge bg-success-subtle text-success-emphasis"><i class="fa fa-check"></i></span>' : '<span class="text-muted">—</span>'; ?>
+                                    </td>
+                                    <td class="text-center">
+                                        <?php echo !empty($l->can_medicine_approval) ? '<span class="badge bg-success-subtle text-success-emphasis"><i class="fa fa-check"></i></span>' : '<span class="text-muted">—</span>'; ?>
                                     </td>
                                     <!-- <td class="text-center">
                                         <?php echo !empty($l->can_generate_pharmacy_bill) ? '<span class="badge bg-success-subtle text-success-emphasis"><i class="fa fa-check"></i></span>' : '<span class="text-muted">—</span>'; ?>
@@ -320,11 +332,23 @@ defined('BASEPATH') or exit('No direct script access allowed');
                                 <input class="form-check-input" type="checkbox" name="print_vial" id="pf_print_vial" value="1">
                                 <label class="form-check-label" for="pf_print_vial"><?php echo $this->lang->line('print_vial') ?: 'Print Vial'; ?></label>
                             </div>
-                            <div class="form-check mb-2">
-                                <input class="form-check-input" type="checkbox" name="generate_bill" id="pf_generate_bill" value="1">
-                                <label class="form-check-label" for="pf_generate_bill"><?php echo $this->lang->line('generate_bill') ?: 'Generate Bill'; ?></label>
-                            </div>
-                            <!-- <div class="form-check mb-2">
+<div class="form-check mb-2">
+                                 <input class="form-check-input" type="checkbox" name="generate_bill" id="pf_generate_bill" value="1">
+                                 <label class="form-check-label" for="pf_generate_bill"><?php echo $this->lang->line('generate_bill') ?: 'Generate Bill'; ?></label>
+                             </div>
+                             <div class="form-check mb-2">
+                                 <input class="form-check-input" type="checkbox" name="show_patient_history" id="pf_show_patient_history" value="1">
+                                 <label class="form-check-label" for="pf_show_patient_history"><?php echo $this->lang->line('show_patient_history') ?: 'Show Patient History'; ?></label>
+                             </div>
+                             <div class="form-check mb-2">
+                                 <input class="form-check-input" type="checkbox" name="can_collect_charge" id="pf_can_collect_charge" value="1">
+                                 <label class="form-check-label" for="pf_can_collect_charge"><?php echo $this->lang->line('can_collect_charge') ?: 'Collect Charge'; ?></label>
+                             </div>
+                             <div class="form-check mb-2">
+                                 <input class="form-check-input" type="checkbox" name="can_medicine_approval" id="pf_can_medicine_approval" value="1">
+                                 <label class="form-check-label" for="pf_can_medicine_approval"><?php echo $this->lang->line('can_medicine_approval') ?: 'Can approve medicines'; ?></label>
+                             </div>
+                             <!-- <div class="form-check mb-2">
                                 <input class="form-check-input" type="checkbox" name="can_generate_pharmacy_bill" id="pf_can_generate_pharmacy_bill" value="1">
                                 <label class="form-check-label" for="pf_can_generate_pharmacy_bill"><?php echo $this->lang->line('can_generate_pharmacy_bill') ?: 'Generate Pharmacy Bill'; ?></label>
                             </div> -->
@@ -377,6 +401,9 @@ defined('BASEPATH') or exit('No direct script access allowed');
                 if (parseInt(row.can_prescribe_medicine) === 1) { $('#pf_can_prescribe_medicine').prop('checked', true); }
                 if (parseInt(row.print_vial) === 1) { $('#pf_print_vial').prop('checked', true); }
                 if (parseInt(row.generate_bill) === 1) { $('#pf_generate_bill').prop('checked', true); }
+                if (parseInt(row.show_patient_history) === 1) { $('#pf_show_patient_history').prop('checked', true); }
+                if (parseInt(row.can_collect_charge) === 1) { $('#pf_can_collect_charge').prop('checked', true); }
+                if (parseInt(row.can_medicine_approval) === 1) { $('#pf_can_medicine_approval').prop('checked', true); }
                 // if (parseInt(row.can_generate_pharmacy_bill) === 1) { $('#pf_can_generate_pharmacy_bill').prop('checked', true); }
             }
         }
