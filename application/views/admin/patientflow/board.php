@@ -550,6 +550,20 @@ if (!function_exists('pf_ct_age_label')) {
                                     <div class="small"><span class="text-primary" style="font-family:monospace;"><?php echo $this->lang->line('invoice_no') ?: 'Invoice No'; ?>: <?php echo htmlspecialchars($v->invoice_no); ?></span></div>
                                     <?php } ?>
                                     <div class="mt-1"><span class="badge <?php echo $pf_billing_badge; ?>"><?php echo ucfirst($pf_billing_status); ?></span></div>
+                                    <?php
+                                    // Billing payment mode (isolated from charge payment mode).
+                                    $pf_billing_payment_mode = !empty($v->billing_payment_mode) ? (string) $v->billing_payment_mode : '';
+                                    if ($pf_billing_payment_mode !== '') {
+                                        $pf_billing_mode_map = array(
+                                            'Cash'   => 'bg-success-subtle text-success-emphasis',
+                                            'Online' => 'bg-info-subtle text-info-emphasis',
+                                            'Razorpay' => 'bg-info-subtle text-info-emphasis',
+                                        );
+                                        $pf_billing_mode_class = isset($pf_billing_mode_map[$pf_billing_payment_mode]) ? $pf_billing_mode_map[$pf_billing_payment_mode] : 'bg-secondary-subtle text-secondary-emphasis';
+                                        $pf_billing_mode_label = ucfirst($pf_billing_payment_mode);
+                                        ?>
+                                        <div class="mt-1"><span class="badge <?php echo $pf_billing_mode_class; ?>" title="<?php echo $this->lang->line('billing_payment_mode') ?: 'Billing Payment Mode'; ?>"><?php echo $pf_billing_mode_label; ?></span></div>
+                                    <?php } ?>
                                     <?php if ($pf_can_manage_billing) { ?>
                                     <form method="post" action="<?php echo site_url('admin/patientflow/set_billing_status/' . $v->id); ?>" class="mt-1">
                                         <select name="status" class="form-select form-select-sm" onchange="this.form.submit()" data-bs-toggle="tooltip" title="<?php echo $this->lang->line('billing_status') ?: 'Billing status'; ?>">

@@ -68,6 +68,22 @@ class Patientflow_model extends CI_Model
                 $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `completed_by` INT(11) NULL DEFAULT NULL COMMENT '-> staff.id' AFTER `completed_at`");
             }
 
+            // 3b) Billing payment fields — isolated from charge/cash-received state.
+            //     Used by the programme-bill Razorpay callback so that billing
+            //     payment does not overwrite charge-focused columns.
+            if (!$this->db->field_exists('billing_payment_mode', 'patient_flow_visits')) {
+                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `billing_payment_mode` VARCHAR(20) NULL DEFAULT NULL COMMENT 'Cash | Online | Razorpay — how the programme bill was settled' AFTER `completed_by`");
+            }
+            if (!$this->db->field_exists('billing_paid_at', 'patient_flow_visits')) {
+                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `billing_paid_at` DATETIME NULL DEFAULT NULL COMMENT 'when the programme bill was paid' AFTER `billing_payment_mode`");
+            }
+            if (!$this->db->field_exists('billing_paid_by', 'patient_flow_visits')) {
+                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `billing_paid_by` INT(11) NULL DEFAULT NULL COMMENT '-> staff.id who paid the bill' AFTER `billing_paid_at`");
+            }
+            if (!$this->db->field_exists('razorpay_payment_id', 'patient_flow_visits')) {
+                $this->db->query("ALTER TABLE `patient_flow_visits` ADD COLUMN `razorpay_payment_id` VARCHAR(100) NULL DEFAULT NULL COMMENT 'Razorpay transaction ID for programme bill payment' AFTER `billing_paid_by`");
+            }
+
             // 4) Token queue lifecycle (P1-L5 Token Control / R1).
             //    Token becomes ACTIVE only after payment confirmation; R1 then
             //    manages the queue: WAITING -> CALLED -> IN_PROCESS -> CLOSED.

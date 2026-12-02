@@ -2649,9 +2649,11 @@ class Patientflow extends Admin_Controller
         $visit = $this->patientflow_model->get_visit((int) $payment_data['id']);
         if ($visit && (empty($visit->billing_status) || $visit->billing_status !== 'paid')) {
             $this->patientflow_model->update_visit((int) $payment_data['id'], array(
-                'billing_status' => 'paid',
-                'cash_received'  => 1,
-                'payment_mode'   => 'Online',
+                'billing_status'         => 'paid',
+                'billing_payment_mode'   => 'Online',
+                'billing_paid_at'        => date('Y-m-d H:i:s'),
+                'billing_paid_by'        => $this->customlib->getStaffID(),
+                'razorpay_payment_id'    => $transactionid,
             ));
         }
 
